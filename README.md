@@ -51,11 +51,12 @@ Diga *"Sexta-feira"* e ela toca música, marca lembretes, cuida das suas tarefas
 
 | Voz | Tipo |
 |---|---|
+| **Sexta-feira 🎀** (padrão), Ava, Vivienne, Raquel (PT), Emily (irlandesa) | Femininas, grátis, precisam de internet |
 | Antônio, Francisca, Thalita (BR), Duarte (PT) | Neurais, grátis, precisam de internet |
 | Brian e Andrew multilíngues, Ryan e Thomas britânicos | Neurais, grátis, precisam de internet |
 | Faber, Cadu, Jeff, Edresson | **Offline** (Piper), rodam no seu PC |
 
-**Estilos** que valem para qualquer voz: Normal, **Mordomo 🎩** (mais grave e pausado), **Robô fofinho 🤖**, Robô clássico e IA futurista.
+**Estilos** que valem para qualquer voz: Normal, **Sexta-feira** (firme e ágil), **Mordomo 🎩** (mais grave e pausado), **Robô fofinho 🤖**, Robô clássico e IA futurista.
 
 > Nenhuma voz imita um ator ou personagem real. A combinação "Antônio + Mordomo" dá aquele tom de assistente elegante de filme.
 

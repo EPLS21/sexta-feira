@@ -26,8 +26,8 @@ DEFAULTS: dict[str, Any] = {
     "cerebro": "ollama",  # ollama, groq, gemini, openai, anthropic, simples
     "modelo_ollama": "qwen3:4b-instruct",
     "chaves_api": {},  # {"groq": "...", "gemini": "...", ...}
-    "voz": "edge:pt-BR-AntonioNeural",  # edge:<voz> (online) ou piper:<modelo> (offline)
-    "estilo_voz": "mordomo",
+    "voz": "edge:en-US-EmmaMultilingualNeural",  # edge:<voz> (online) ou piper:<modelo> (offline)
+    "estilo_voz": "sexta",
     "velocidade_voz": "+0%",
     "player_musica": "youtube",
     "voz_ativa": True,

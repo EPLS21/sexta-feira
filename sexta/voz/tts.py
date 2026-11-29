@@ -23,6 +23,11 @@ from ..config import DATA_DIR, config
 
 VOZES = {
     # id: (nome amigável, descrição)
+    "edge:en-US-EmmaMultilingualNeural": ("Sexta-feira 🎀", "Feminina, calma e eficiente, português com leve sotaque estrangeiro"),
+    "edge:en-US-AvaMultilingualNeural": ("Ava", "Feminina, jovem e animada, português com sotaque americano"),
+    "edge:fr-FR-VivienneMultilingualNeural": ("Vivienne", "Feminina, elegante, português com sotaque francês"),
+    "edge:pt-PT-RaquelNeural": ("Raquel", "Feminina, português de Portugal"),
+    "edge:en-IE-EmilyNeural": ("Emily irlandesa", "Feminina, sotaque irlandês (para respostas em inglês)"),
     "edge:pt-BR-AntonioNeural": ("Antônio", "Masculina, brasileira, grave e calma"),
     "edge:pt-BR-FranciscaNeural": ("Francisca", "Feminina, brasileira, clara"),
     "edge:pt-BR-ThalitaMultilingualNeural": ("Thalita", "Feminina, brasileira, jovem"),
@@ -40,6 +45,7 @@ VOZES = {
 # Estilos aplicados por cima de qualquer voz.
 ESTILOS = {
     "normal": {"nome": "Normal", "pitch": "+0Hz", "rate": "+0%", "robo": 0.0, "fator_tom": 1.0},
+    "sexta": {"nome": "Sexta-feira (firme e ágil)", "pitch": "-3Hz", "rate": "+4%", "robo": 0.0, "fator_tom": 0.98},
     "mordomo": {"nome": "Mordomo 🎩", "pitch": "-6Hz", "rate": "-3%", "robo": 0.0, "fator_tom": 0.94},
     "robo_fofo": {"nome": "Robô fofinho 🤖", "pitch": "+45Hz", "rate": "+8%", "robo": 0.35, "fator_tom": 1.35},
     "robo_classico": {"nome": "Robô clássico", "pitch": "-5Hz", "rate": "-3%", "robo": 0.7, "fator_tom": 1.0},
