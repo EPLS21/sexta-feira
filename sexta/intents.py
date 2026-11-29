@@ -216,6 +216,10 @@ def _(m, t): return "musica_atual", {}
 def _(m, t): return "controle_midia", {"acao": "pausar", "app": _app(t)}
 
 
+@r(r"\b(play|plei|pley|plêi|plena)\b.*\b(música|musica|spotify)\b")
+def _(m, t): return "controle_midia", {"acao": "play", "app": _app(t)}
+
+
 @r(r"\b(dá|da|dar|de|dê|aperta|aperte|solta|coloca|bota)\s+(o |um |no )?play\b|^play\b|\bplay (no|na|do) \w+|"
    r"^(continua|continuar|despausa|retoma|volta a tocar)\b|\b(continua|despausa|retoma)\w* (a |o )?(música|musica|spotify)\b")
 def _(m, t): return "controle_midia", {"acao": "play", "app": _app(t)}

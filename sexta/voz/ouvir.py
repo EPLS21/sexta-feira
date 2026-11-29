@@ -140,7 +140,7 @@ class Transcritor:
         with self.lock:
             m = self.carregar()
             segs, _ = m.transcribe(audio, language="pt", beam_size=5, vad_filter=True,
-                                   initial_prompt="Sexta-feira, toca uma música. Me lembra de ligar pro cliente.")
+                                   initial_prompt="Sexta-feira, dá play no Spotify. Toca uma música. Pausa. Me lembra de ligar pro cliente.")
             return " ".join(s.text.strip() for s in segs).strip()
 
 
