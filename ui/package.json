@@ -1,0 +1,29 @@
+{
+  "name": "sexta-feira",
+  "version": "1.0.0",
+  "description": "Sexta-feira: assistente pessoal de voz, grátis e de código aberto",
+  "main": "main.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "io.github.sextafeira",
+    "productName": "Sexta-feira",
+    "files": [
+      "**/*",
+      "!dist"
+    ],
+    "win": {
+      "target": "nsis"
+    }
+  },
+  "allowScripts": {
+    "electron@39.8.10": true
+  }
+}

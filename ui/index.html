@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src ws://127.0.0.1:8765; style-src 'self' 'unsafe-inline'">
+<title>Sexta-feira</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- Barra do topo -->
+<div id="barra">
+  <div id="pilula">
+    <canvas id="orb-mini" width="64" height="64"></canvas>
+    <span id="estado-txt">Sexta-feira</span>
+    <span class="esp"></span>
+    <span id="timer-mini"></span>
+    <span id="agua-mini" title="copos de água">💧 0/8</span>
+    <span id="relogio">--:--</span>
+  </div>
+
+  <div id="painel">
+    <header>
+      <canvas id="orb" width="220" height="220"></canvas>
+      <div id="conversa">
+        <div id="ultimo-usuario"></div>
+        <div id="ultima-resposta">Diga "Sexta-feira" ou digite abaixo.</div>
+      </div>
+    </header>
+
+    <form id="entrada">
+      <input id="campo" autocomplete="off" placeholder="Peça qualquer coisa…">
+      <button type="button" id="btn-imersivo" title="Modo imersivo">⛶</button>
+      <button type="button" id="btn-parar" title="Parar">■</button>
+    </form>
+
+    <nav id="abas">
+      <button data-aba="inicio" class="ativa">Início</button>
+      <button data-aba="tarefas">Tarefas</button>
+      <button data-aba="notas">Notas</button>
+      <button data-aba="memoria">Memória</button>
+      <button data-aba="ajustes">Ajustes</button>
+    </nav>
+
+    <section id="aba-inicio" class="aba ativa">
+      <div class="cartao">
+        <h3>Timers</h3><div id="lista-timers" class="lista vazia-ok"></div>
+      </div>
+      <div class="cartao">
+        <h3>Próximos lembretes</h3><div id="lista-lembretes" class="lista"></div>
+      </div>
+      <div class="cartao linha">
+        <div class="medidor"><span>CPU</span><b id="pc-cpu">–</b></div>
+        <div class="medidor"><span>Memória</span><b id="pc-mem">–</b></div>
+        <div class="medidor"><span>Bateria</span><b id="pc-bat">–</b></div>
+        <button id="btn-agua" class="pequeno">+1 💧</button>
+      </div>
+      <div class="cartao">
+        <h3>Experimente dizer</h3>
+        <div id="sugestoes" class="chips"></div>
+      </div>
+    </section>
+
+    <section id="aba-tarefas" class="aba">
+      <form id="nova-tarefa"><input id="campo-tarefa" placeholder="Nova tarefa…"></form>
+      <div id="lista-tarefas" class="lista"></div>
+    </section>
+
+    <section id="aba-notas" class="aba">
+      <div class="cartao"><h3>Anotações</h3><div id="lista-notas" class="lista"></div></div>
+      <div class="cartao"><h3>Copiados recentemente</h3><div id="lista-copiados" class="lista"></div></div>
+    </section>
+
+    <section id="aba-memoria" class="aba">
+      <p class="dica">O que a Sexta-feira lembra sobre você. Fica só no seu PC.</p>
+      <canvas id="mapa-memoria" width="400" height="240"></canvas>
+      <div id="lista-memoria" class="lista"></div>
+    </section>
+
+    <section id="aba-ajustes" class="aba">
+      <label>Seu nome <input data-cfg="nome_usuario"></label>
+      <label>Como ela te chama <input data-cfg="tratamento" placeholder="senhor, chefe, seu nome…"></label>
+      <label>Voz <select data-cfg="voz" id="sel-voz"></select></label>
+      <label>Estilo da voz <select data-cfg="estilo_voz" id="sel-estilo"></select></label>
+      <button type="button" id="btn-testar-voz" class="pequeno">▶ Ouvir</button>
+      <label>Personalidade
+        <select data-cfg="personalidade">
+          <option value="mordomo">Mordomo elegante</option><option value="divertida">Divertida</option>
+          <option value="profissional">Profissional</option><option value="sarcastica">Sarcástica</option>
+          <option value="zen">Zen</option>
+        </select>
+      </label>
+      <label>Cérebro
+        <select data-cfg="cerebro">
+          <option value="ollama">IA local grátis (Ollama)</option><option value="groq">Groq (chave grátis)</option>
+          <option value="gemini">Gemini (chave grátis)</option><option value="openrouter">OpenRouter</option>
+          <option value="openai">ChatGPT (sua chave)</option><option value="anthropic">Claude (sua chave)</option>
+          <option value="simples">Modo simples (sem IA)</option>
+        </select>
+      </label>
+      <label>Modelo local <input data-cfg="modelo_ollama"></label>
+      <label>Chave de API
+        <span class="linha"><select id="sel-provedor"><option>groq</option><option>gemini</option><option>openrouter</option><option>openai</option><option>anthropic</option></select>
+        <input id="campo-chave" type="password" placeholder="cole aqui"><button type="button" id="btn-chave" class="pequeno">Salvar</button></span>
+      </label>
+      <label>Cidade (clima) <input data-cfg="cidade" placeholder="automática"></label>
+      <label>Chave Pix <input data-cfg="chave_pix"></label>
+      <label>Música <select data-cfg="player_musica"><option value="youtube">YouTube</option><option value="spotify">Spotify</option></select></label>
+      <label class="check"><input type="checkbox" data-cfg="voz_ativa"> Responder em voz alta</label>
+      <label class="check"><input type="checkbox" data-cfg="sempre_ouvindo"> Sempre ouvindo "Sexta-feira"</label>
+      <label class="check"><input type="checkbox" data-cfg="modo_so_executar"> Modo só executar (fica quieta)</label>
+      <h3>Pode fazer sozinha?</h3>
+      <div id="permissoes"></div>
+      <p class="dica">Atalho: segure <b id="atalho">Ctrl+Alt+Espaço</b> para falar; um toque rápido cancela. Ctrl+Alt+F abre o modo imersivo.</p>
+    </section>
+  </div>
+</div>
+
+<!-- Modo imersivo -->
+<div id="imersivo">
+  <div class="hud-topo"><span id="im-relogio">--:--</span><span id="im-data"></span></div>
+  <canvas id="orb-grande" width="640" height="640"></canvas>
+  <div id="im-fala"></div>
+  <div class="hud-cantos">
+    <div class="hud-bloco" id="im-tarefas"><h4>Tarefas</h4><div></div></div>
+    <div class="hud-bloco" id="im-pc"><h4>Sistema</h4><div></div></div>
+  </div>
+  <button id="im-sair">Sair (Esc)</button>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
