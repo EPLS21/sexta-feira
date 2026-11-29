@@ -12,6 +12,7 @@ import io
 import queue
 import re
 import threading
+import time
 import wave
 from pathlib import Path
 
@@ -39,7 +40,7 @@ VOZES = {
 # Estilos aplicados por cima de qualquer voz.
 ESTILOS = {
     "normal": {"nome": "Normal", "pitch": "+0Hz", "rate": "+0%", "robo": 0.0, "fator_tom": 1.0},
-    "mordomo": {"nome": "Mordomo 🎩", "pitch": "-8Hz", "rate": "-8%", "robo": 0.0, "fator_tom": 0.94},
+    "mordomo": {"nome": "Mordomo 🎩", "pitch": "-6Hz", "rate": "-3%", "robo": 0.0, "fator_tom": 0.94},
     "robo_fofo": {"nome": "Robô fofinho 🤖", "pitch": "+45Hz", "rate": "+8%", "robo": 0.35, "fator_tom": 1.35},
     "robo_classico": {"nome": "Robô clássico", "pitch": "-5Hz", "rate": "-3%", "robo": 0.7, "fator_tom": 1.0},
     "ia_futurista": {"nome": "IA futurista", "pitch": "-4Hz", "rate": "-4%", "robo": 0.12, "fator_tom": 0.97},
@@ -92,32 +93,71 @@ class TTS:
             pass
 
     def _loop(self) -> None:
+        """Fala frase por frase: enquanto uma toca, a próxima já está sendo gerada (sem pausas longas)."""
         while True:
             texto = self.fila.get()
             self.parar.clear()
             self._falando = True
-            events.set_state("falando")
+            frases = _dividir_frases(_limpar(texto))
+            prontas: queue.Queue = queue.Queue(maxsize=2)
+
+            def produzir():
+                for f in frases:
+                    if self.parar.is_set():
+                        break
+                    try:
+                        prontas.put(_polir(*self.sintetizar(f)))
+                    except Exception as e:
+                        print(f"[voz] erro ao gerar fala: {e}")
+                prontas.put(None)
+
+            threading.Thread(target=produzir, daemon=True).start()
+            primeira = True
             try:
-                audio, sr = self.sintetizar(_limpar(texto))
-                if not self.parar.is_set():
-                    self._tocar(audio, sr)
+                while True:
+                    audio = prontas.get()
+                    if audio is None or self.parar.is_set():
+                        break
+                    if primeira:
+                        events.set_state("falando")
+                        primeira = False
+                    self._tocar(audio)
+                    if not self.parar.is_set():
+                        self._tocar(np.zeros(int(SR_SAIDA * 0.14), np.float32), medir=False)  # respiro entre frases
             except Exception as e:
                 print(f"[voz] erro ao falar: {e}")
             finally:
                 self._falando = False
+                events.emit("nivel_voz", nivel=0.0)
                 if self.fila.empty():
                     events.set_state("repouso")
 
-    def _tocar(self, audio: np.ndarray, sr: int) -> None:
+    _saida = None
+
+    def _stream(self):
+        """Uma única saída de áudio aberta o tempo todo: sem estalos nem atraso ao começar cada fala."""
         import sounddevice as sd
-        bloco = sr // 20
-        with sd.OutputStream(samplerate=sr, channels=1, dtype="float32") as out:
-            for i in range(0, len(audio), bloco):
-                if self.parar.is_set():
-                    break
-                pedaco = audio[i:i + bloco]
-                events.emit("nivel_voz", nivel=float(np.sqrt(np.mean(pedaco ** 2)) * 4)) if i % (bloco * 2) == 0 else None
-                out.write(pedaco.reshape(-1, 1))
+        if self._saida is None:
+            self._saida = sd.OutputStream(samplerate=SR_SAIDA, channels=1, dtype="float32", latency="low")
+            self._saida.start()
+        return self._saida
+
+    def _tocar(self, audio: np.ndarray, medir: bool = True) -> None:
+        bloco = SR_SAIDA // 50  # 20 ms
+        for i in range(0, len(audio), bloco):
+            if self.parar.is_set():
+                break
+            pedaco = audio[i:i + bloco]
+            if medir:
+                events.emit("nivel_voz", nivel=min(1.0, float(np.sqrt(np.mean(pedaco ** 2))) * 5))
+            try:
+                self._stream().write(pedaco.reshape(-1, 1))
+            except Exception:  # fone desconectado, etc.: reabre a saída
+                try:
+                    self._saida.close()
+                except Exception:
+                    pass
+                self._saida = None
 
     # ----- síntese -----
     def sintetizar(self, texto: str, voz: str | None = None, estilo: str | None = None) -> tuple[np.ndarray, int]:
@@ -128,11 +168,16 @@ class TTS:
             if est["fator_tom"] != 1.0:  # piper não tem ajuste de tom: reamostra
                 audio, sr = _mudar_tom(audio, sr, est["fator_tom"])
         else:
-            try:
-                audio, sr = self._edge(texto, voz.split(":", 1)[1], est)
-            except Exception as e:  # sem internet: cai para a voz offline
-                print(f"[voz] edge falhou ({e}); usando voz offline")
-                audio, sr = self._piper(texto, "pt_BR-faber-medium")
+            for tentativa in range(2):  # o serviço às vezes recusa uma conexão: tenta de novo antes de trocar de voz
+                try:
+                    audio, sr = self._edge(texto, voz.split(":", 1)[1], est)
+                    break
+                except Exception as e:
+                    if tentativa == 0:
+                        time.sleep(0.25)
+                        continue
+                    print(f"[voz] edge falhou ({e}); usando voz offline")
+                    audio, sr = self._piper(texto, "pt_BR-faber-medium")
         if est["robo"]:
             audio = _efeito_robo(audio, sr, est["robo"])
         return audio, sr
@@ -167,6 +212,43 @@ class TTS:
             sr = w.getframerate()
             data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768
         return data, sr
+
+
+SR_SAIDA = 24000
+
+
+def _dividir_frases(texto: str) -> list[str]:
+    """Quebra em frases curtas para começar a falar mais rápido."""
+    partes = re.split(r"(?<=[.!?;])\s+", texto)
+    out: list[str] = []
+    for p in partes:
+        p = p.strip()
+        if not p:
+            continue
+        if out and len(out[-1]) < 25:  # junta pedacinhos muito curtos ("Pronto.", "Ok.")
+            out[-1] += " " + p
+        else:
+            out.append(p)
+    return out or [texto]
+
+
+def _polir(audio: np.ndarray, sr: int) -> np.ndarray:
+    """Converte para a taxa da saída, corta silêncios das pontas e suaviza início e fim (sem estalos)."""
+    audio = audio.astype(np.float32)
+    if sr != SR_SAIDA and len(audio) > 1:
+        n = int(len(audio) * SR_SAIDA / sr)
+        audio = np.interp(np.linspace(0, len(audio) - 1, n), np.arange(len(audio)), audio).astype(np.float32)
+    vivo = np.where(np.abs(audio) > 0.01)[0]
+    if len(vivo):
+        ini = max(0, vivo[0] - int(SR_SAIDA * 0.02))
+        fim = min(len(audio), vivo[-1] + int(SR_SAIDA * 0.06))
+        audio = audio[ini:fim]
+    f = min(len(audio) // 2, int(SR_SAIDA * 0.008))
+    if f > 0:
+        rampa = np.linspace(0, 1, f, dtype=np.float32)
+        audio[:f] *= rampa
+        audio[-f:] *= rampa[::-1]
+    return audio
 
 
 def _efeito_robo(audio: np.ndarray, sr: int, intensidade: float) -> np.ndarray:

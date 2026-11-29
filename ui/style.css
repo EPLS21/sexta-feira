@@ -16,13 +16,43 @@ button, input, select { font: inherit; color: inherit; }
 
 /* ---------- Barra ---------- */
 #barra { width: 100vw; height: 100vh; display: flex; flex-direction: column; align-items: center; }
+@property --giro { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+:root { --cor-viva: rgb(79, 227, 255); --energia: 0.1; }
+
 #pilula {
-  width: 300px; height: 40px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 14px 0 6px;
-  background: var(--fundo); border: 1px solid var(--linha); border-top: none; border-radius: 0 0 18px 18px;
-  box-shadow: 0 4px 24px rgba(0, 200, 255, 0.12); cursor: default;
+  position: relative; isolation: isolate;
+  width: 292px; height: 38px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 14px 0 4px;
+  background: linear-gradient(180deg, rgba(6, 16, 26, .97), rgba(3, 10, 17, .95));
+  border-radius: 0 0 20px 20px; cursor: default;
+  box-shadow: 0 6px 26px color-mix(in srgb, var(--cor-viva) calc(10% + var(--energia) * 30%), transparent),
+              inset 0 -1px 0 color-mix(in srgb, var(--cor-viva) 25%, transparent);
+  transition: width .45s cubic-bezier(.2, .9, .2, 1), box-shadow .3s;
 }
-#orb-mini { width: 32px; height: 32px; }
-#estado-txt { font-weight: 600; letter-spacing: .3px; color: var(--ciano); white-space: nowrap; }
+/* borda com brilho girando */
+#pilula::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; padding: 1px;
+  background: conic-gradient(from var(--giro), transparent 0deg, var(--cor-viva) 50deg, transparent 120deg,
+              transparent 200deg, color-mix(in srgb, var(--cor-viva) 60%, transparent) 250deg, transparent 320deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude;
+  animation: girar 6s linear infinite; opacity: calc(.45 + var(--energia) * .9);
+}
+body[data-estado="ouvindo"] #pilula::before, body[data-estado="pensando"] #pilula::before { animation-duration: 1.6s; }
+@keyframes girar { to { --giro: 360deg; } }
+#pilula:hover { width: 304px; }
+
+#orb-mini { width: 34px; height: 34px; flex: none; }
+#estado-txt {
+  font-weight: 600; letter-spacing: .4px; white-space: nowrap; color: var(--cor-viva);
+  text-shadow: 0 0 calc(4px + var(--energia) * 10px) color-mix(in srgb, var(--cor-viva) 60%, transparent);
+  transition: opacity .25s, transform .25s;
+}
+#estado-txt.trocando { opacity: 0; transform: translateY(-4px); }
+#ondas { display: flex; align-items: center; gap: 2px; height: 16px; }
+#ondas i {
+  display: block; width: 3px; height: 16px; border-radius: 2px; transform-origin: center;
+  background: linear-gradient(180deg, #fff, var(--cor-viva)); opacity: .85; transform: scaleY(.2);
+}
 .esp { flex: 1; }
 #relogio { font-variant-numeric: tabular-nums; font-weight: 600; }
 #agua-mini, #timer-mini { color: var(--fraco); font-size: 12px; white-space: nowrap; }
@@ -33,7 +63,16 @@ button, input, select { font: inherit; color: inherit; }
   background: var(--fundo); border: 1px solid var(--linha); border-radius: var(--raio);
   box-shadow: 0 10px 40px rgba(0, 0, 0, .5), inset 0 0 40px rgba(0, 200, 255, .05);
 }
-body.aberto #painel { display: block; }
+body.aberto #painel { display: block; animation: abrir .38s cubic-bezier(.2, .9, .2, 1) both; }
+@keyframes abrir { from { opacity: 0; transform: translateY(-14px) scale(.97); filter: blur(4px); } }
+body.aberto .cartao, body.aberto header, body.aberto #entrada { animation: surgir .5s cubic-bezier(.2, .9, .2, 1) both; }
+body.aberto header { animation-delay: .04s; } body.aberto #entrada { animation-delay: .08s; }
+body.aberto .cartao:nth-child(1) { animation-delay: .12s; } body.aberto .cartao:nth-child(2) { animation-delay: .16s; }
+body.aberto .cartao:nth-child(3) { animation-delay: .2s; } body.aberto .cartao:nth-child(4) { animation-delay: .24s; }
+@keyframes surgir { from { opacity: 0; transform: translateY(8px); } }
+#ultima-resposta { transition: color .3s; }
+.cartao { transition: border-color .25s, transform .25s; }
+.cartao:hover { border-color: color-mix(in srgb, var(--cor-viva) 45%, transparent); transform: translateY(-1px); }
 body.aberto #pilula { border-radius: 0 0 18px 18px; }
 #painel::-webkit-scrollbar { width: 6px; }
 #painel::-webkit-scrollbar-thumb { background: var(--linha); border-radius: 3px; }

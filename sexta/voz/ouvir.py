@@ -252,7 +252,7 @@ class Ouvido:
             limiar = max(0.006, piso * 3)
             if self.gravando:
                 self._buffer.append(bloco)
-                events.emit("nivel_mic", nivel=min(1.0, nivel * 12)) if len(self._buffer) % 2 == 0 else None
+                events.emit("nivel_mic", nivel=min(1.0, nivel * 12))
                 if self.ptt:
                     continue
                 if nivel > limiar:

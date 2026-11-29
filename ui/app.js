@@ -32,7 +32,7 @@ function tratar(m) {
     case 'estado': setEstado(m.estado); break;
     case 'usuario': $('#ultimo-usuario').textContent = m.texto; break;
     case 'resposta': $('#ultima-resposta').textContent = m.texto; $('#im-fala').textContent = m.texto; break;
-    case 'nivel_voz': case 'nivel_mic': st.nivel = Math.min(1, m.nivel); break;
+    case 'nivel_voz': case 'nivel_mic': st.nivel = Math.max(st.nivel, Math.min(1, m.nivel)); break;
     case 'painel': Object.assign(st.painel, m); renderPainel(); break;
     case 'notificacao': api.notificar(m.titulo, m.texto); break;
     case 'tela_cheia': api.telaCheia(m.ativo); break;
@@ -40,50 +40,145 @@ function tratar(m) {
   }
 }
 
+let trocaTexto;
 function setEstado(e) {
+  if (st.estado === e && $('#estado-txt').textContent) return;
   st.estado = e;
-  $('#estado-txt').textContent = (ESTADOS[e] || ESTADOS.repouso).txt;
+  document.body.dataset.estado = e;
+  const alvo = $('#estado-txt'), txt = (ESTADOS[e] || ESTADOS.repouso).txt;
+  clearTimeout(trocaTexto);
+  alvo.classList.add('trocando');  // some, troca o texto e volta (transição suave)
+  trocaTexto = setTimeout(() => { alvo.textContent = txt; alvo.classList.remove('trocando'); }, 180);
 }
 
-// ---------- Orbe (estilo reator) ----------
-function desenharOrbe(cv, t) {
-  const c = cv.getContext('2d'), W = cv.width, H = cv.height, cx = W / 2, cy = H / 2, R = W * 0.42;
-  const [r, g, b] = (ESTADOS[st.estado] || ESTADOS.repouso).cor;
-  const cor = a => `rgba(${r},${g},${b},${a})`;
-  const pulso = st.estado === 'pensando' ? 0.5 + 0.5 * Math.sin(t / 180) : st.nivel;
-  c.clearRect(0, 0, W, H);
-  // brilho
-  const grad = c.createRadialGradient(cx, cy, 0, cx, cy, R);
-  grad.addColorStop(0, cor(0.55 + 0.4 * pulso)); grad.addColorStop(0.35, cor(0.18)); grad.addColorStop(1, cor(0));
-  c.fillStyle = grad; c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.fill();
-  // núcleo
-  c.fillStyle = cor(0.9); c.beginPath(); c.arc(cx, cy, R * (0.16 + 0.08 * pulso), 0, Math.PI * 2); c.fill();
-  // anéis girando
-  c.lineCap = 'round';
-  const aneis = [[0.38, 1, 3, 0.9], [0.56, -0.6, 5, 0.6], [0.74, 0.35, 8, 0.4], [0.9, -0.2, 2, 0.25]];
-  for (const [fr, vel, seg, alfa] of aneis) {
-    const rr = R * fr * (1 + 0.06 * pulso), giro = t / 1000 * vel * (st.estado === 'ouvindo' ? 2.4 : 1);
-    c.strokeStyle = cor(alfa); c.lineWidth = Math.max(1, W / 110);
-    for (let i = 0; i < seg; i++) {
-      const a0 = giro + (i / seg) * Math.PI * 2;
-      c.beginPath(); c.arc(cx, cy, rr, a0, a0 + (Math.PI * 2 / seg) * 0.62); c.stroke();
-    }
-  }
-  // onda de voz
-  if (st.estado === 'falando' || st.estado === 'ouvindo') {
-    c.strokeStyle = cor(0.8); c.lineWidth = Math.max(1, W / 160); c.beginPath();
-    for (let i = 0; i <= 120; i++) {
-      const a = (i / 120) * Math.PI * 2;
-      const rr = R * 0.3 + Math.sin(a * 6 + t / 90) * R * 0.08 * st.nivel + Math.sin(a * 11 - t / 70) * R * 0.04 * st.nivel;
-      const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
-      i ? c.lineTo(x, y) : c.moveTo(x, y);
-    }
-    c.stroke();
-  }
+// ---------- Orbe (reator vivo) ----------
+// Tudo é interpolado: cor, tamanho e energia mudam suavemente entre os estados.
+const lerp = (a, b, k) => a + (b - a) * k;
+const anim = { cor: [79, 227, 255], energia: 0, nivel: 0, giro: 0, ultimo: 0, ondas: [], particulas: [] };
+for (let i = 0; i < 26; i++) anim.particulas.push({ a: Math.random() * 6.283, r: 0.55 + Math.random() * 0.4, v: 0.15 + Math.random() * 0.35, s: 0.4 + Math.random() * 0.8 });
+
+const ALVO = { // energia base e velocidade de giro por estado
+  repouso: { e: 0.12, g: 0.25 }, ouvindo: { e: 0.55, g: 1.1 }, pensando: { e: 0.4, g: 2.2 },
+  falando: { e: 0.35, g: 0.6 }, offline: { e: 0.02, g: 0.08 },
+};
+
+function ajustarCanvas(cv) {
+  const dpr = window.devicePixelRatio || 1, w = Math.round(cv.clientWidth * dpr), h = Math.round(cv.clientHeight * dpr);
+  if (w && (cv.width !== w || cv.height !== h)) { cv.width = w; cv.height = h; }
 }
+
+function passo(t) {
+  const dt = Math.min(0.05, (t - (anim.ultimo || t)) / 1000); anim.ultimo = t;
+  const alvo = ALVO[st.estado] || ALVO.repouso, corAlvo = (ESTADOS[st.estado] || ESTADOS.repouso).cor;
+  anim.cor = anim.cor.map((c, i) => lerp(c, corAlvo[i], 1 - Math.pow(0.02, dt)));
+  anim.nivel = lerp(anim.nivel, st.nivel, st.nivel > anim.nivel ? 0.35 : 0.08);   // sobe rápido, desce macio
+  st.nivel *= Math.pow(0.15, dt);
+  const respiro = 0.5 + 0.5 * Math.sin(t / 1400);
+  anim.energia = lerp(anim.energia, alvo.e + anim.nivel * 0.9 + (st.estado === 'repouso' ? respiro * 0.06 : 0), 1 - Math.pow(0.05, dt));
+  anim.giro += dt * alvo.g * (1 + anim.nivel * 1.5);
+  if (st.estado === 'ouvindo' && Math.random() < dt * (1.5 + anim.nivel * 6)) anim.ondas.push({ r: 0.3, a: 0.6 });
+  anim.ondas = anim.ondas.filter(o => (o.r += dt * 0.55, o.a -= dt * 0.55, o.a > 0));
+  for (const p of anim.particulas) p.a += dt * p.v * (0.6 + anim.energia * 2.2);
+}
+
+function desenharOrbe(cv, t, mini = false) {
+  ajustarCanvas(cv);
+  const c = cv.getContext('2d'), W = cv.width, H = cv.height, cx = W / 2, cy = H / 2;
+  const R = Math.min(W, H) * (mini ? 0.46 : 0.42), E = anim.energia, N = anim.nivel;
+  const [r, g, b] = anim.cor.map(Math.round), cor = a => `rgba(${r},${g},${b},${a})`;
+  const branco = a => `rgba(235,252,255,${a})`;
+  c.clearRect(0, 0, W, H);
+  c.globalCompositeOperation = 'lighter';
+
+  // halo externo que respira
+  const halo = c.createRadialGradient(cx, cy, R * 0.1, cx, cy, R * (1.0 + E * 0.15));
+  halo.addColorStop(0, cor(0.35 + E * 0.4)); halo.addColorStop(0.45, cor(0.12 + E * 0.12)); halo.addColorStop(1, cor(0));
+  c.fillStyle = halo; c.beginPath(); c.arc(cx, cy, R * 1.15, 0, 6.283); c.fill();
+
+  // ondas de escuta
+  for (const o of anim.ondas) {
+    c.strokeStyle = cor(o.a * 0.7); c.lineWidth = Math.max(1, W / 140);
+    c.beginPath(); c.arc(cx, cy, R * o.r * 1.4, 0, 6.283); c.stroke();
+  }
+
+  // anéis segmentados (giram em sentidos opostos)
+  c.lineCap = 'round';
+  const aneis = mini ? [[0.62, 1, 3, 0.9], [0.86, -0.7, 5, 0.55]]
+                     : [[0.46, 1, 3, 0.95], [0.62, -0.7, 6, 0.6], [0.78, 0.45, 12, 0.35], [0.93, -0.25, 2, 0.4]];
+  aneis.forEach(([fr, vel, seg, alfa], k) => {
+    const rr = R * fr * (1 + E * 0.05 + N * 0.04 * Math.sin(t / 120 + k));
+    c.strokeStyle = cor(alfa * (0.55 + E * 0.6)); c.lineWidth = Math.max(1.2, W / (mini ? 26 : 95));
+    for (let i = 0; i < seg; i++) {
+      const a0 = anim.giro * vel + (i / seg) * 6.283, abre = (6.283 / seg) * (0.55 + 0.15 * Math.sin(t / 900 + k));
+      c.beginPath(); c.arc(cx, cy, rr, a0, a0 + abre); c.stroke();
+    }
+  });
+
+  // cometa de "pensando"
+  if (st.estado === 'pensando' || E > 0.38) {
+    const a = anim.giro * 2.4, rr = R * (mini ? 0.75 : 0.7);
+    for (let i = 0; i < 14; i++) {
+      const aa = a - i * 0.09;
+      c.fillStyle = cor((1 - i / 14) * 0.8 * Math.min(1, E * 1.6));
+      c.beginPath(); c.arc(cx + Math.cos(aa) * rr, cy + Math.sin(aa) * rr, Math.max(0.8, W / 120) * (1 - i / 16), 0, 6.283); c.fill();
+    }
+  }
+
+  // partículas orbitando
+  if (!mini) for (const p of anim.particulas) {
+    const rr = R * p.r * (1 + E * 0.1), x = cx + Math.cos(p.a) * rr, y = cy + Math.sin(p.a) * rr * 0.92;
+    c.fillStyle = branco(0.25 + 0.5 * E * p.s); c.beginPath(); c.arc(x, y, Math.max(0.6, W / 260) * p.s, 0, 6.283); c.fill();
+  }
+
+  // onda de voz circular (barras radiais)
+  if (N > 0.02 || st.estado === 'falando') {
+    const barras = mini ? 18 : 64, base = R * (mini ? 0.42 : 0.34);
+    c.strokeStyle = branco(0.55 + N * 0.4); c.lineWidth = Math.max(1, W / (mini ? 40 : 170));
+    for (let i = 0; i < barras; i++) {
+      const a = (i / barras) * 6.283 + anim.giro * 0.2;
+      const ruido = 0.5 + 0.5 * Math.sin(i * 1.7 + t / 85) * Math.sin(i * 0.6 - t / 140);
+      const comp = R * (0.04 + N * (mini ? 0.25 : 0.32) * ruido);
+      c.beginPath(); c.moveTo(cx + Math.cos(a) * base, cy + Math.sin(a) * base);
+      c.lineTo(cx + Math.cos(a) * (base + comp), cy + Math.sin(a) * (base + comp)); c.stroke();
+    }
+  }
+
+  // núcleo de plasma
+  const nr = R * (mini ? 0.3 : 0.2) * (1 + E * 0.35 + N * 0.25);
+  const nucleo = c.createRadialGradient(cx, cy, 0, cx, cy, nr * 1.6);
+  nucleo.addColorStop(0, branco(0.95)); nucleo.addColorStop(0.35, cor(0.9)); nucleo.addColorStop(1, cor(0));
+  c.fillStyle = nucleo; c.beginPath(); c.arc(cx, cy, nr * 1.6, 0, 6.283); c.fill();
+  if (!mini) {  // filamentos de energia no núcleo
+    c.strokeStyle = branco(0.18 + E * 0.25); c.lineWidth = Math.max(1, W / 300);
+    for (let k = 0; k < 3; k++) {
+      c.beginPath();
+      for (let i = 0; i <= 40; i++) {
+        const a = (i / 40) * 6.283, w = nr * (0.75 + 0.18 * Math.sin(a * (3 + k) + t / (300 + k * 90)));
+        const x = cx + Math.cos(a + k) * w, y = cy + Math.sin(a + k) * w;
+        i ? c.lineTo(x, y) : c.moveTo(x, y);
+      }
+      c.stroke();
+    }
+  }
+  c.globalCompositeOperation = 'source-over';
+}
+
+// barrinhas de áudio na pílula
+function desenharBarras(t) {
+  const bars = document.querySelectorAll('#ondas i'); const N = anim.nivel, ativo = st.estado === 'falando' || st.estado === 'ouvindo';
+  bars.forEach((b, i) => {
+    const h = ativo ? 0.2 + Math.min(1, N * 1.4) * (0.5 + 0.5 * Math.sin(t / (90 + i * 23) + i * 1.3)) : 0.18 + 0.08 * Math.sin(t / 700 + i);
+    b.style.transform = `scaleY(${h.toFixed(3)})`;
+  });
+  document.documentElement.style.setProperty('--cor-viva', `rgb(${anim.cor.map(Math.round).join(',')})`);
+  document.documentElement.style.setProperty('--energia', anim.energia.toFixed(3));
+}
+
 function animar(t) {
-  st.nivel *= 0.92;
-  for (const id of ['#orb-mini', '#orb', '#orb-grande']) { const cv = $(id); if (cv && cv.offsetParent !== null) desenharOrbe(cv, t); }
+  passo(t);
+  const mini = $('#orb-mini'); if (mini && mini.offsetParent !== null) desenharOrbe(mini, t, true);
+  for (const id of ['#orb', '#orb-grande']) { const cv = $(id); if (cv && cv.offsetParent !== null) desenharOrbe(cv, t); }
+  desenharBarras(t);
   requestAnimationFrame(animar);
 }
 

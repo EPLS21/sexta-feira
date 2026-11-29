@@ -6,3 +6,4 @@ ui/dist/
 *.onnx
 *.zip
 .env
+.claude/

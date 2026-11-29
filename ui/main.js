@@ -7,7 +7,7 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 
 const RAIZ = path.resolve(__dirname, '..');
-const TAM = { fechado: { w: 300, h: 44 }, aberto: { w: 440, h: 600 } };
+const TAM = { fechado: { w: 330, h: 50 }, aberto: { w: 440, h: 600 } };
 let barra, imersivo, tray, nucleo;
 
 function acharPython() {
