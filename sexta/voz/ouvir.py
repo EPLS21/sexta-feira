@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import queue
 import threading
 import time
@@ -41,6 +42,56 @@ def baixar_vosk() -> Path:
         zf.extractall(DATA_DIR)
     z.unlink()
     return VOSK_DIR
+
+
+VIRTUAIS = ("voicemod", "voicewave", "virtual", "mapeador", "mapper", "aux", "fxsound", "stereo mix",
+            "mixagem estéreo", "cable output", "vb-audio", "nvidia broadcast")
+
+
+def listar_microfones() -> list[str]:
+    """Microfones de entrada (API MME do Windows, que aceita 16 kHz em qualquer aparelho)."""
+    import sounddevice as sd
+    apis = {i: a["name"] for i, a in enumerate(sd.query_hostapis())}
+    nomes = []
+    for d in sd.query_devices():
+        if d["max_input_channels"] > 0 and (os.name != "nt" or apis[d["hostapi"]] == "MME"):
+            if d["name"] not in nomes:
+                nomes.append(d["name"])
+    return nomes
+
+
+def escolher_microfone(preferido: str = "") -> int | None:
+    """Índice do microfone a usar: o escolhido nos ajustes, senão o padrão (se não for virtual),
+    senão o primeiro microfone real que estiver captando som."""
+    import sounddevice as sd
+    apis = {i: a["name"] for i, a in enumerate(sd.query_hostapis())}
+    candidatos = [(i, d["name"]) for i, d in enumerate(sd.query_devices())
+                  if d["max_input_channels"] > 0 and (os.name != "nt" or apis[d["hostapi"]] == "MME")]
+    if preferido:
+        for i, n in candidatos:
+            if preferido.lower() in n.lower():
+                return i
+    reais = [(i, n) for i, n in candidatos if not any(v in n.lower() for v in VIRTUAIS)]
+    try:
+        padrao = sd.query_devices(kind="input")["name"]
+        if not any(v in padrao.lower() for v in VIRTUAIS):
+            for i, n in reais:
+                if padrao.startswith(n) or n.startswith(padrao[:28]):
+                    return i
+    except Exception:
+        pass
+    # testa cada microfone real por um instante e fica com o que capta mais som (os mudos dão zero)
+    melhor, melhor_nivel = None, -1.0
+    for i, _ in reais:
+        try:
+            a = sd.rec(int(0.8 * SR), samplerate=SR, channels=1, dtype="float32", device=i)
+            sd.wait()
+            nivel = float(np.sqrt(np.mean(a ** 2)))
+        except Exception:
+            continue
+        if nivel > melhor_nivel:
+            melhor, melhor_nivel = i, nivel
+    return melhor if melhor is not None else (reais[0][0] if reais else None)
 
 
 def _registrar_dlls_cuda() -> None:
@@ -167,25 +218,44 @@ class Ouvido:
             modelo = None
         palavras = list({w.replace("-", " ").lower() for w in config["palavra_ativacao"]} | {"sexta feira"})
         rec = KaldiRecognizer(modelo, SR, json.dumps(palavras + ["[unk]"])) if modelo else None
-        try:
-            stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=BLOCO, callback=self._cb)
-            stream.start()
-        except Exception as e:
-            events.emit("erro", texto=f"Microfone indisponível: {e}")
-            return
+        stream = None
+        mic_atual = None
         silencio_desde = None
         falou = False
         inicio_grav = 0.0
+        piso = 0.003  # ruído de fundo estimado
         while True:
-            bloco = self.fila.get()
+            desejado = config.get("microfone", "") or ""
+            if stream is None or desejado != mic_atual:
+                if stream is not None:
+                    stream.close()
+                mic_atual = desejado
+                try:
+                    disp = escolher_microfone(desejado)
+                    stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=BLOCO,
+                                            callback=self._cb, device=disp)
+                    stream.start()
+                    nome = sd.query_devices(disp)["name"] if disp is not None else "padrão"
+                    print(f"[ouvir] usando o microfone: {nome}")
+                    events.emit("microfone", nome=nome)
+                except Exception as e:
+                    events.emit("erro", texto=f"Microfone indisponível: {e}")
+                    stream = None
+                    time.sleep(3)
+                    continue
+            try:
+                bloco = self.fila.get(timeout=1)
+            except queue.Empty:
+                continue
             self.anel.append(bloco)
             nivel = float(np.sqrt(np.mean(bloco ** 2)))
+            limiar = max(0.006, piso * 3)
             if self.gravando:
                 self._buffer.append(bloco)
                 events.emit("nivel_mic", nivel=min(1.0, nivel * 12)) if len(self._buffer) % 2 == 0 else None
                 if self.ptt:
                     continue
-                if nivel > 0.015:
+                if nivel > limiar:
                     falou = True
                     silencio_desde = None
                 elif silencio_desde is None:
@@ -195,6 +265,7 @@ class Ouvido:
                         (not falou and dur > 5):
                     self._finalizar_gravacao()
                 continue
+            piso = 0.98 * piso + 0.02 * min(nivel, 0.05)
             if not (rec and self.ativo and config["sempre_ouvindo"]):
                 continue
             pcm = (np.clip(bloco, -1, 1) * 32767).astype(np.int16).tobytes()
@@ -203,6 +274,7 @@ class Ouvido:
             else:
                 txt = json.loads(rec.PartialResult()).get("partial", "")
             if any(p in txt for p in palavras):
+                print(f"[ouvir] palavra de ativação detectada ({txt!r})")
                 rec.Reset()
                 events.emit("parar_fala")
                 self._comecar_gravacao(incluir_anel=True)
@@ -232,6 +304,7 @@ class Ouvido:
             events.emit("erro", texto=str(e))
             events.set_state("repouso")
             return
+        print(f"[ouvir] entendi: {texto!r}")
         if not texto or len(texto) < 2:
             events.set_state("repouso")
             return

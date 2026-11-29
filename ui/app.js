@@ -168,6 +168,9 @@ function renderMemoria() {
 // ---------- Ajustes ----------
 const PERMS = { desligar_pc: 'Desligar o PC', organizar_arquivos: 'Organizar/limpar arquivos', fechar_programas: 'Fechar programas', claude_code: 'Abrir Claude Code / Codex' };
 function preencherAjustes(m) {
+  const sm = $('#sel-mic'); sm.replaceChildren();
+  const auto = el('option', null, 'Automático (ignora microfones virtuais)'); auto.value = ''; sm.append(auto);
+  (m.microfones || []).forEach(n => { const o = el('option', null, n); o.value = n; sm.append(o); });
   const sv = $('#sel-voz'); sv.replaceChildren();
   Object.entries(m.vozes).forEach(([id, [nome, desc]]) => { const o = el('option', null, nome); o.value = id; o.title = desc; sv.append(o); });
   const se = $('#sel-estilo'); se.replaceChildren();

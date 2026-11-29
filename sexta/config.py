@@ -33,6 +33,7 @@ DEFAULTS: dict[str, Any] = {
     "voz_ativa": True,
     "sempre_ouvindo": True,
     "atalho_falar": "ctrl+alt+space",
+    "microfone": "",  # vazio = escolhe sozinha (ignora microfones virtuais)
     "modo_so_executar": False,
     "cidade": "",
     "chave_pix": "",

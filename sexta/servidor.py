@@ -21,7 +21,7 @@ _loop: asyncio.AbstractEventLoop | None = None
 _ultimo_painel: dict = {}
 
 CONFIG_PUBLICA = ["nome_usuario", "tratamento", "nome_assistente", "personalidade", "cerebro", "modelo_ollama",
-                  "modelo_nuvem", "voz", "estilo_voz", "velocidade_voz", "voz_ativa", "sempre_ouvindo", "atalho_falar",
+                  "modelo_nuvem", "voz", "estilo_voz", "velocidade_voz", "voz_ativa", "sempre_ouvindo", "atalho_falar", "microfone",
                   "modo_so_executar", "cidade", "chave_pix", "permissoes", "player_musica", "whisper_modelo"]
 
 
@@ -42,11 +42,19 @@ async def _enviar(ws, msg):
         _clientes.discard(ws)
 
 
+def _microfones() -> list[str]:
+    try:
+        from .voz.ouvir import listar_microfones
+        return listar_microfones()
+    except Exception:
+        return []
+
+
 def _snapshot() -> dict:
     from .voz.tts import ESTILOS, VOZES
     cfg = {k: config.get(k) for k in CONFIG_PUBLICA}
     cfg["chaves_configuradas"] = [k for k, v in (config["chaves_api"] or {}).items() if v]
-    return {"evento": "inicio", "config": cfg, "vozes": VOZES, "estilos": {k: v["nome"] for k, v in ESTILOS.items()}, "memoria": memoria.data["fatos"],
+    return {"evento": "inicio", "config": cfg, "vozes": VOZES, "estilos": {k: v["nome"] for k, v in ESTILOS.items()}, "memoria": memoria.data["fatos"], "microfones": _microfones(),
             "painel": {"timers": prod.timers.data, "tarefas": prod.tarefas.data,
                        "lembretes": [l for l in prod.lembretes.data if not l["feito"]],
                        "agua": prod.agua_hoje(), "notas": prod.notas.data[-20:], **_ultimo_painel}}

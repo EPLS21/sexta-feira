@@ -11,9 +11,34 @@ import sys
 import threading
 
 
+class _Tee:
+    def __init__(self, *alvos):
+        self.alvos = alvos
+
+    def write(self, s):
+        for a in self.alvos:
+            try:
+                a.write(s)
+                a.flush()
+            except Exception:
+                pass
+
+    def flush(self):
+        pass
+
+
+def _log_em_arquivo() -> None:
+    """Copia tudo que o núcleo imprime para %APPDATA%/SextaFeira/sexta.log (ajuda a achar problemas)."""
+    from .config import DATA_DIR
+    arq = open(DATA_DIR / "sexta.log", "w", encoding="utf-8", buffering=1)
+    sys.stdout = _Tee(sys.stdout, arq)
+    sys.stderr = _Tee(sys.stderr, arq)
+
+
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    _log_em_arquivo()
     ap = argparse.ArgumentParser(prog="sexta")
     ap.add_argument("--texto", action="store_true", help="modo terminal")
     ap.add_argument("--sem-voz", action="store_true", help="não usar microfone")
