@@ -40,18 +40,122 @@ def _tecla(vk: int, vezes: int = 1):
             subprocess.run(["playerctl", mapa[vk]], check=False)
 
 
-@skill("controle_midia", "Controla a música/vídeo tocando: play, pausar, próxima, anterior, parar.",
-       {"acao": P("string", "play, pausar, proxima, anterior ou parar")}, ["acao"])
-def controle_midia(acao: str):
+# ---------- Controle de mídia direto no player (API de mídia do Windows) ----------
+def _sessoes_midia():
+    """Players abertos (Spotify, navegador, etc.) via GlobalSystemMediaTransportControls. Windows 10+."""
+    import asyncio
+    from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as M
+
+    async def pegar():
+        m = await M.request_async()
+        return m, list(m.get_sessions())
+    return asyncio.run(pegar())
+
+
+def _escolher_sessao(app: str = ""):
+    """Sessão do app pedido; sem pedido, prefere o Spotify, depois a que está tocando, depois a atual."""
+    try:
+        m, sessoes = _sessoes_midia()
+    except Exception:
+        return None
+    if not sessoes:
+        return None
+    def nome(s):
+        return (s.source_app_user_model_id or "").lower()
+    if app:
+        for s in sessoes:
+            if app.lower() in nome(s):
+                return s
+        return None
+    for s in sessoes:
+        if "spotify" in nome(s):
+            return s
+    for s in sessoes:
+        if s.get_playback_info().playback_status == 4:  # tocando
+            return s
+    return m.get_current_session() or sessoes[0]
+
+
+def _rodar_async(coro_fn):
+    import asyncio
+    return asyncio.run(coro_fn())
+
+
+def _midia_direta(acao: str, app: str = "") -> bool:
+    if not WINDOWS:
+        return False
+    s = _escolher_sessao(app)
+    if s is None:
+        return False
+    metodo = {"play": s.try_play_async, "pausar": s.try_pause_async, "alternar": s.try_toggle_play_pause_async,
+              "proxima": s.try_skip_next_async, "anterior": s.try_skip_previous_async,
+              "parar": s.try_stop_async}[acao]
+
+    async def chamar():
+        return await metodo()
+    try:
+        return bool(_rodar_async(chamar))
+    except Exception:
+        return False
+
+
+def _abrir_spotify_e_tocar() -> bool:
+    """Abre o Spotify se estiver fechado e dá play quando ele aparecer."""
+    try:
+        os.startfile("spotify:")
+    except OSError:
+        return False
+    for _ in range(20):
+        time.sleep(0.5)
+        if _escolher_sessao("spotify") is not None:
+            time.sleep(1)
+            return _midia_direta("play", "spotify")
+    return False
+
+
+@skill("controle_midia", "Controla a música/vídeo: play, pausar, proxima, anterior, parar. "
+       "Use app='spotify' quando o usuário falar do Spotify.",
+       {"acao": P("string", "play, pausar, proxima, anterior ou parar"),
+        "app": P("string", "Player específico, ex.: spotify (opcional)")}, ["acao"])
+def controle_midia(acao: str, app: str = ""):
     a = acao.lower()
+    app = (app or "").lower()
     if "prox" in a or "próx" in a or "pula" in a:
-        _tecla(VK["proxima"]); return "Próxima."
-    if "ant" in a or "volta" in a:
-        _tecla(VK["anterior"]); return "Voltando."
-    if "para" in a and "pausa" not in a:
-        _tecla(VK["parar"]); return "Parei."
-    _tecla(VK["play"])
-    return "Feito."
+        acao_n, fala, vk = "proxima", "Próxima.", VK["proxima"]
+    elif "ant" in a or "volta" in a:
+        acao_n, fala, vk = "anterior", "Voltando.", VK["anterior"]
+    elif "paus" in a:
+        acao_n, fala, vk = "pausar", "Pausado.", VK["play"]
+    elif "para" in a:
+        acao_n, fala, vk = "parar", "Parei.", VK["parar"]
+    elif "altern" in a:
+        acao_n, fala, vk = "alternar", "Feito.", VK["play"]
+    else:
+        acao_n, fala, vk = "play", "Dando play.", VK["play"]
+    if _midia_direta(acao_n, app):
+        return fala
+    if "spotify" in app and acao_n == "play":
+        return "Abri o Spotify e dei play." if _abrir_spotify_e_tocar() else "Abri o Spotify."
+    _tecla(vk)  # sem acesso direto ao player: tecla de mídia do Windows
+    return fala
+
+
+@skill("musica_atual", "Diz qual música está tocando agora.")
+def musica_atual():
+    s = _escolher_sessao()
+    if s is None:
+        return "Não tem nada tocando agora."
+
+    async def props():
+        return await s.try_get_media_properties_async()
+    try:
+        p = _rodar_async(props)
+    except Exception:
+        return "Não consegui ver o que está tocando."
+    if not p.title:
+        return "Não consegui ver o que está tocando."
+    estado = "Tocando" if s.get_playback_info().playback_status == 4 else "Pausado"
+    return f"{estado}: {p.title}" + (f", de {p.artist}." if p.artist else ".")
 
 
 @skill("volume", "Ajusta o volume do PC: aumentar, diminuir, mudo ou um nível de 0 a 100.",

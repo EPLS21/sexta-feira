@@ -204,16 +204,29 @@ def _(m, t): return "desfazer_organizacao", {}
 def _(m, t): return "procurar_arquivo", {"nome": m["x"].strip()}
 
 
-@r(r"^(pausa|pausar|continua|continuar|play|despausa|retoma)\b|\b(pausa|pause) (a )?(música|musica|vídeo|video)\b")
-def _(m, t): return "controle_midia", {"acao": "play"}
+def _app(t: str) -> str:
+    return "spotify" if re.search(r"spot", t) else ""
 
 
-@r(r"\b(próxima|proxima|pula|passa)\w*\b\s*(música|musica|faixa)?$")
-def _(m, t): return "controle_midia", {"acao": "proxima"}
+@r(r"\b(que|qual)\b.*\b(música|musica|som)\b.*\b(é essa|e essa|tocando|está tocando|ta tocando|tá tocando)\b")
+def _(m, t): return "musica_atual", {}
 
 
-@r(r"\b(música anterior|musica anterior|volta a música|volta a musica)\b")
-def _(m, t): return "controle_midia", {"acao": "anterior"}
+@r(r"^(pausa|pausar|pause|para a música|para a musica|para o spotify)\b|\b(pausa|pause|para)\w* (a |o )?(música|musica|vídeo|video|spotify|som)\b")
+def _(m, t): return "controle_midia", {"acao": "pausar", "app": _app(t)}
+
+
+@r(r"\b(dá|da|dar|de|dê|aperta|aperte|solta|coloca|bota)\s+(o |um |no )?play\b|^play\b|\bplay (no|na|do) \w+|"
+   r"^(continua|continuar|despausa|retoma|volta a tocar)\b|\b(continua|despausa|retoma)\w* (a |o )?(música|musica|spotify)\b")
+def _(m, t): return "controle_midia", {"acao": "play", "app": _app(t)}
+
+
+@r(r"\b(próxima|proxima|pula|passa)\w*\b\s*(música|musica|faixa)?(\s+no spotify)?$")
+def _(m, t): return "controle_midia", {"acao": "proxima", "app": _app(t)}
+
+
+@r(r"\b(música anterior|musica anterior|volta a música|volta a musica|volta uma música)\b")
+def _(m, t): return "controle_midia", {"acao": "anterior", "app": _app(t)}
 
 
 @r(r"\b(aumenta|sobe|abaixa|diminui|baixa)\w*\b.*\bvolume\b|\b(volume|som)\b.*\b(\d+)|\b(muta|mudo|silencia)\b")
@@ -228,9 +241,9 @@ def _(m, t):
 
 @r(r"^(toca|tocar|coloca|põe|poe|bota)\b\s*(uma |um |a |o )?(música|musica|som)?\s*(d[oae]s?\s+)?(?P<x>.*?)(\s+no (spotify|youtube))?$")
 def _(m, t):
-    x = m["x"].strip()
-    if not x or x in ("música", "musica", "algo"):
-        return "controle_midia", {"acao": "play"}
+    x = re.sub(r"\s*\b(no|na|do) (spotify|youtube)$", "", m["x"].strip()).strip()
+    if not x or x in ("música", "musica", "algo", "spotify", "o spotify", "som"):
+        return "controle_midia", {"acao": "play", "app": _app(t)}
     onde = "spotify" if "spotify" in t else "youtube" if "youtube" in t else ""
     return "tocar_musica", {"busca": x, "onde": onde}
 

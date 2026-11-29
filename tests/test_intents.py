@@ -35,6 +35,11 @@ CASOS = {
     "abre o claude e faz um site pra mim": "delegar_programador",
     "bebi um copo de água": "beber_agua",
     "me acorda amanhã às 7": "criar_lembrete",
+    "toca uma música no Spotify": "controle_midia",
+    "pode dar play na música": "controle_midia",
+    "dá play no spotify": "controle_midia",
+    "pausa a música": "controle_midia",
+    "que música é essa?": "musica_atual",
 }
 
 
