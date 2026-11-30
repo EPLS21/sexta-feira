@@ -56,22 +56,16 @@ class TtsError(Exception):
     pass
 
 
-class WindowsTts:
-    """Gera WAV com as vozes instaladas no Windows. Em outro sistema, `available` é False."""
+class _Worker:
+    """Um processo do PowerShell (64 ou 32 bits) que atende pedidos de voz em JSON."""
 
     TIMEOUT = 20.0
 
-    def __init__(self, runner=None):
-        self._runner = runner            # testes injetam um processo falso
+    def __init__(self, label: str, exe: str | None = None, runner=None):
+        self.label, self.exe, self._runner = label, exe, runner
         self._proc = None
         self._out: queue.Queue = queue.Queue()
         self._lock = threading.Lock()
-        self._voices: list[dict] | None = None
-        self._cache: OrderedDict[str, bytes] = OrderedDict()
-
-    @property
-    def available(self) -> bool:
-        return self._runner is not None or sys.platform == "win32"
 
     def _start(self):
         if self._proc is not None and self._proc.poll() is None:
@@ -81,42 +75,40 @@ class WindowsTts:
         else:
             encoded = base64.b64encode(_WORKER.encode("utf-16-le")).decode()
             self._proc = subprocess.Popen(
-                ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                [self.exe, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, encoding="utf-8", bufsize=1,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self._out = queue.Queue()
-        proc = self._proc
-        threading.Thread(target=self._pump, args=(proc,), daemon=True, name="jarvis-tts").start()
+        threading.Thread(target=self._pump, args=(self._proc, self._out), daemon=True, name="jarvis-tts").start()
 
-    def _pump(self, proc):
+    @staticmethod
+    def _pump(proc, out):
         for line in proc.stdout:
             line = line.strip()
             if line.startswith("{"):
-                self._out.put(line)
-        self._out.put(None)
+                out.put(line)
+        out.put(None)
 
-    def _ask(self, req: dict) -> dict:
-        if not self.available:
-            raise TtsError("As vozes do PC só existem no Windows.")
+    def ask(self, req: dict) -> dict:
         with self._lock:
-            self._start()
             try:
+                self._start()
                 self._proc.stdin.write(json.dumps(req, ensure_ascii=False) + "\n")
                 self._proc.stdin.flush()
                 line = self._out.get(timeout=self.TIMEOUT)
             except (OSError, queue.Empty) as exc:
-                self._kill()
+                self.kill()
                 raise TtsError("A voz do PC não respondeu.") from exc
             if line is None:
-                self._kill()
+                self.kill()
                 raise TtsError("A voz do PC fechou inesperadamente.")
         data = json.loads(line)
         if not data.get("ok"):
             raise TtsError(f"A voz do PC falhou: {str(data.get('error', ''))[:200]}")
         return data
 
-    def _kill(self):
+    def kill(self):
         if self._proc is not None:
             try:
                 self._proc.kill()
@@ -124,13 +116,61 @@ class WindowsTts:
                 pass
         self._proc = None
 
+
+def _windows_workers() -> list[_Worker]:
+    """PowerShell 64 bits e, se existir, o de 32 bits: algumas vozes (ex.: IVONA OEM) só funcionam em 32 bits."""
+    root = os.environ.get("SystemRoot", r"C:\Windows")
+    out = [_Worker("64", "powershell")]
+    ps32 = Path(root) / "SysWOW64" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    if ps32.is_file():
+        out.append(_Worker("32", str(ps32)))
+    return out
+
+
+class WindowsTts:
+    """Gera WAV com as vozes instaladas no Windows. Em outro sistema, `available` é False."""
+
+    def __init__(self, runner=None, runners=None):
+        if runners is not None:
+            self._workers = [_Worker(str(i), runner=r) for i, r in enumerate(runners)]
+        elif runner is not None:
+            self._workers = [_Worker("0", runner=runner)]
+        else:
+            self._workers = _windows_workers() if sys.platform == "win32" else []
+        self._voices: list[dict] | None = None
+        self._where: dict[str, list[_Worker]] = {}
+        self._broken: set[str] = set()
+        self._cache: OrderedDict[str, bytes] = OrderedDict()
+
+    @property
+    def available(self) -> bool:
+        return bool(self._workers)
+
     def voices(self, refresh: bool = False) -> list[dict]:
         if self._voices is None or refresh:
-            raw = self._ask({"op": "voices"}).get("voices") or []
-            if isinstance(raw, dict):
-                raw = [raw]
-            self._voices = [{"name": str(v.get("name", ""))[:80], "lang": str(v.get("lang", ""))[:16],
-                             "gender": str(v.get("gender", ""))[:16]} for v in raw if v.get("name")]
+            if not self._workers:
+                raise TtsError("As vozes do PC só existem no Windows.")
+            seen: dict[str, dict] = {}
+            where: dict[str, list[_Worker]] = {}
+            errors = []
+            for w in self._workers:
+                try:
+                    raw = w.ask({"op": "voices"}).get("voices") or []
+                except TtsError as exc:
+                    errors.append(exc)
+                    continue
+                if isinstance(raw, dict):
+                    raw = [raw]
+                for v in raw:
+                    name = str(v.get("name", ""))[:80]
+                    if not name:
+                        continue
+                    seen.setdefault(name, {"name": name, "lang": str(v.get("lang", ""))[:16],
+                                           "gender": str(v.get("gender", ""))[:16]})
+                    where.setdefault(name, []).append(w)
+            if not seen and errors:
+                raise errors[0]
+            self._voices, self._where = list(seen.values()), where
         return self._voices
 
     def synth(self, text: str, voice: str = "", rate: int = 0) -> bytes:
@@ -144,20 +184,37 @@ class WindowsTts:
         if key in self._cache:
             self._cache.move_to_end(key)
             return self._cache[key]
+        # tenta a voz escolhida em cada PowerShell que a lista; se nenhum conseguir, usa a voz automática
+        attempts = [(w, voice) for w in self._where.get(voice, [])] if voice else []
+        attempts += [(self._workers[0], "")] if self._workers else []
+        last: TtsError | None = None
+        for worker, v in attempts:
+            try:
+                audio = self._render(worker, text, v, rate)
+            except TtsError as exc:
+                last = exc
+                if v:
+                    log.warning("Voz «%s» falhou no PowerShell %s bits: %s", v, worker.label, exc)
+                    self._broken.add(v)
+                continue
+            self._cache[key] = audio
+            while len(self._cache) > 40:
+                self._cache.popitem(last=False)
+            return audio
+        raise last or TtsError("Nenhuma voz do PC disponível.")
+
+    def _render(self, worker: _Worker, text: str, voice: str, rate: int) -> bytes:
         fd, path = tempfile.mkstemp(prefix="sexta-voz-", suffix=".wav")
         os.close(fd)
         try:
-            self._ask({"op": "say", "text": text, "voice": voice, "rate": rate, "out": path})
+            worker.ask({"op": "say", "text": text, "voice": voice, "rate": rate, "out": path})
             audio = Path(path).read_bytes()
         finally:
             Path(path).unlink(missing_ok=True)
         if len(audio) < 100:
             raise TtsError("A voz do PC não gerou áudio.")
-        self._cache[key] = audio
-        while len(self._cache) > 40:
-            self._cache.popitem(last=False)
         return audio
 
     def close(self):
-        with self._lock:
-            self._kill()
+        for w in self._workers:
+            w.kill()
