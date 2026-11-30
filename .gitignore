@@ -30,3 +30,4 @@ dispositivos/CONFIG/pc_agent.toml
 dispositivos/CONFIG/admin_token.txt
 dispositivos/CONFIG/pc_device.json
 .pytest_cache/
+android/.kotlin/

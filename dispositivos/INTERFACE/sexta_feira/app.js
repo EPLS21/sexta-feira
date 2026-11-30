@@ -1,7 +1,7 @@
 // Sexta-Feira — interface única: janela do PC (/app/) e app do celular (/m/).
 import {
   PanelLink, PhoneLink, STATUS, STATUS_TONE, readHash, clearHash, guessPhoneName, phoneModel, nativeApp, onNative,
-  clock, ago, greeting, escapeHtml as esc, prefersReducedMotion,
+  speak, clock, ago, greeting, escapeHtml as esc, prefersReducedMotion,
 } from "./core.js";
 import { Orb } from "./orb.js";
 
@@ -190,6 +190,10 @@ function noticeChanges() {
       else if (["failed", "lost", "expired"].includes(c.status)) {
         toast(`${STATUS[c.status]}: ${(c.result && c.result.detail) || c.summary}`, "bad"); orb.setState("bad"); later(idleOrb, 1600);
       }
+      if (voiceIds.has(c.id) && ["done", "failed", "lost", "expired", "cancelled"].includes(c.status)) {
+        voiceIds.delete(c.id);
+        say(c.status === "done" ? "Pronto." : `Não deu certo. ${(c.result && c.result.detail) || STATUS[c.status]}`);
+      }
     }
     known.set(c.id, c.status);
   }
@@ -231,7 +235,15 @@ async function act(e) {
   } catch (err) { toast(err.message, "bad"); b.disabled = false; }
 }
 
-async function submit(text, to = target) {
+// Celular: quando o pedido foi falado, a Sexta-Feira responde falando no próprio celular.
+const voiceIds = new Set();
+const forSpeech = (t) => String(t || "").replace(/[«»“”]/g, "");
+function say(text) {
+  if (MODE !== "phone" || !text) return;
+  speak(forSpeech(text)).catch(() => {});
+}
+
+async function submit(text, to = target, spoken = false) {
   text = text.replace(/^\s*(sexta[\s-]?feira|jarvis)[,.!\s]*/i, "").trim();
   if (!text) { toast("Escreva ou fale o que a Sexta-Feira deve fazer.", "bad"); return; }
   orb.setState("thinking");
@@ -244,7 +256,13 @@ async function submit(text, to = target) {
     if (status === "rejected") {
       const detail = (r.result && r.result.detail) || r.detail || "Não consegui fazer isso.";
       setLine(detail, "bad"); orb.setState("bad"); later(idleOrb, 2600);
+      if (spoken) say(detail);
     } else {
+      if (spoken) {
+        const where = r.target_name ? ` no ${r.target_name}` : "";
+        say(status === "pending_confirmation" ? `Preciso que você confirme no PC: ${r.summary}.` : `Certo. ${r.summary}${where}.`);
+        if (r.id) voiceIds.add(r.id);  // fala de novo quando o PC terminar (ou recusar)
+      }
       $("#cmdInput").value = "";
       const where = r.target_name ? ` em ${r.target_name}` : "";
       setLine(status === "pending_confirmation"
@@ -256,6 +274,7 @@ async function submit(text, to = target) {
     if (MODE === "pc") link.refresh().catch(() => {});
   } catch (err) {
     setLine(err.message, "bad"); orb.setState("bad"); later(idleOrb, 2600);
+    if (spoken) say(err.message);
   } finally { $("#sendBtn").disabled = false; }
 }
 $("#dock").addEventListener("submit", (e) => { e.preventDefault(); submit($("#cmdInput").value); });
@@ -295,7 +314,7 @@ onNative((ev) => {
   if (ev.state === "start") { nativeListening = true; setListening(true); }
   else if (ev.state === "partial") { heard(ev.text); orb.voice(0.9); }
   else if (ev.state === "level") orb.voice(Math.max(0, Math.min(1, (ev.level + 2) / 12)));
-  else if (ev.state === "final") { nativeListening = false; setListening(false); heard(ev.text); submit(ev.text); }
+  else if (ev.state === "final") { nativeListening = false; setListening(false); heard(ev.text); submit(ev.text, target, true); }
   else if (ev.state === "error") { nativeListening = false; setListening(false); toast(ev.text, "bad"); }
 });
 
@@ -317,7 +336,7 @@ function phoneMic() {
   rec.onresult = (e) => {
     const r = e.results[e.results.length - 1];
     heard(r[0].transcript); orb.voice(0.9);
-    if (r.isFinal) { rec.stop(); submit(r[0].transcript); }
+    if (r.isFinal) { rec.stop(); submit(r[0].transcript, target, true); }
   };
   rec.onerror = (e) => toast(e.error === "not-allowed" ? "Permita o microfone para este app." : "Não entendi. Tente de novo.", "bad");
   rec.onend = () => { rec = null; setListening(false); };
@@ -424,6 +443,29 @@ function startPhone(creds) {
     pairScreen(null, "Este celular foi desconectado no PC. Leia um novo QR Code para conectar de novo.");
   });
   link.open();
+  setupAssistant(creds);
+}
+
+// ------------------------------------------------------------------ app Android: assistente
+// Só existe no app (versão 2.1+). O serviço do Android fala direto com o PC por HTTPS com o token deste
+// celular, por isso o app recebe as credenciais (ficam só no armazenamento privado do app).
+function setupAssistant(creds) {
+  const app = nativeApp();
+  if (!app || typeof app.assistant !== "function") return;
+  try { app.setDevice(JSON.stringify({ token: creds.token, id: creds.device_id || creds.id || "", name: creds.name || "" })); }
+  catch { return; }
+  const box = $("#assistBox");
+  box.hidden = false;
+  const paint = (st) => {
+    $("#wakeInput").checked = !!st.wake;
+    $("#relayInput").checked = !!st.relay;
+    if (st.text) $("#assistMsg").textContent = st.text;
+  };
+  try { paint(JSON.parse(app.assistant())); } catch { /* app antigo */ }
+  onNative((ev) => { if (ev.type === "assistant") paint(ev); });
+  $("#wakeInput").onchange = (e) => app.setWakeWord(e.target.checked);
+  $("#relayInput").onchange = (e) => app.setRelay(e.target.checked);
+  $("#wakePcBtn").onclick = () => { $("#assistMsg").textContent = "Mandando o sinal para o PC…"; app.wakePc(); };
 }
 
 $("#stateLine").addEventListener("click", () => {

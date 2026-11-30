@@ -217,6 +217,44 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.time,
             raise ApiError(501, "A voz do PC só funciona no programa Sexta-Feira (não no navegador).")
         return JSONResponse(await asyncio.to_thread(voice_control, bool(body.get("on"))))
 
+    # ------------------------------------------------ rotas do app do celular (token do aparelho)
+    # O serviço de voz do Android roda sem a página aberta; por isso fala com o Core por HTTP.
+    def require_device(request: Request) -> dict:
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        dev = center.authenticate(token.strip()) if scheme.lower() == "bearer" else None
+        if dev is None:
+            raise ApiError(401, "Token do aparelho ausente ou inválido.", {"WWW-Authenticate": "Bearer"})
+        return dev
+
+    async def device_request(request: Request):
+        dev = require_device(request)
+        body = await read_json(request)
+        return JSONResponse(await center._device_request(dev, {"type": "request", **body}))
+
+    async def device_command(request: Request):
+        dev = require_device(request)
+        cmd = center.device_command(dev, request.path_params["cid"])
+        if cmd is None:
+            raise ApiError(404, "Comando não encontrado.")
+        return JSONResponse(cmd)
+
+    async def device_wake(request: Request):
+        dev = require_device(request)
+        try:
+            return JSONResponse(center.wake_config(dev))
+        except ValueError as exc:
+            raise ApiError(400, str(exc))
+
+    async def device_relay(request: Request):
+        dev = require_device(request)
+        if request.method == "DELETE":
+            return JSONResponse({"ok": center.unregister_relay(dev)})
+        body = await read_json(request)
+        try:
+            return JSONResponse(center.register_relay(dev, body.get("address"), body.get("port")))
+        except ValueError as exc:
+            raise ApiError(400, str(exc))
+
     async def delete_device(request: Request):
         require_admin(request)
         if not await center.revoke_device(request.path_params["device_id"]):
@@ -335,6 +373,10 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.time,
         Route("/api/voice/event", voice_event, methods=["POST"]),
         Route("/api/voice/mic", voice_mic, methods=["POST"]),
         Route("/api/devices/{device_id}", delete_device, methods=["DELETE"]),
+        Route("/api/device/request", device_request, methods=["POST"]),
+        Route("/api/device/commands/{cid}", device_command),
+        Route("/api/device/wake", device_wake),
+        Route("/api/device/relay", device_relay, methods=["POST", "DELETE"]),
         Route("/api/activity", activity),
         Route("/api/emergency", emergency, methods=["POST"]),
         Route("/api/emergency/clear", emergency_clear, methods=["POST"]),

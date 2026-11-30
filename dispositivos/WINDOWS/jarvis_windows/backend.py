@@ -32,7 +32,21 @@ _SPEAK_SCRIPT = (
 )
 
 
+_MACS_SCRIPT = ("Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | "
+                "Sort-Object -Property @{Expression={$_.MediaType -ne '802.3'}} | "
+                "ForEach-Object { $_.MacAddress }")
+
+
 class WindowsBackend:
+    # --- rede (para ligar o PC à distância)
+    def wake_macs(self) -> list[str]:
+        """MACs das placas de rede físicas conectadas (cabo primeiro). Só leitura."""
+        _need_windows()
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _MACS_SCRIPT],
+                             capture_output=True, text=True, timeout=15,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return [line.strip() for line in out.stdout.splitlines() if line.strip()][:4]
+
     # --- abrir coisas
     def open_path(self, path: str) -> str:
         _need_windows()

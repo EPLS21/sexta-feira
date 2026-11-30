@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sexta-Feira</title>
+<style>
+  :root { --ink:#0b0c14; --ink2:#151726; --text:#ece9f5; --muted:#8f8ca8; --amber:#ffa24a; --ok:#4fe0a0; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--ink); color:var(--text);
+    font: 16px/1.45 "Roboto", system-ui, sans-serif; }
+  main { min-height:100%; display:flex; flex-direction:column; justify-content:center; gap:16px; padding:28px 24px; }
+  .mark { width:88px; height:88px; align-self:center; opacity:.55; }
+  .mark circle { fill:none; stroke:var(--muted); stroke-width:3; }
+  .mark path { fill:var(--muted); }
+  body.waking .mark { opacity:1; animation: breathe 1.6s ease-in-out infinite; }
+  body.waking .mark circle { stroke:var(--amber); }
+  body.waking .mark path { fill:var(--amber); }
+  @keyframes breathe { 50% { transform: scale(1.08); } }
+  h1 { margin:0; text-align:center; font-size:26px; font-weight:600; letter-spacing:-.02em; }
+  p { margin:0; color:var(--muted); text-align:center; }
+  #msg { color:var(--text); min-height:2.9em; }
+  button { border:0; border-radius:16px; padding:16px; font-size:17px; font-weight:600; }
+  button:active { transform: scale(.97); }
+  #wake { background:var(--amber); color:#1b1208; }
+  #retry { background:var(--ink2); color:var(--text); }
+  @media (prefers-reduced-motion: reduce) { body.waking .mark { animation:none; } }
+</style>
+</head>
+<body>
+<main>
+  <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="19"/><path d="M32 13a19 19 0 0 1 0 38a12.5 12.5 0 0 0 0-38z"/></svg>
+  <h1>O PC não respondeu</h1>
+  <p>Ele pode estar desligado, ou o Tailscale está desligado neste celular.</p>
+  <p id="msg" aria-live="polite"></p>
+  <button id="wake">Ligar o PC</button>
+  <button id="retry">Tentar de novo</button>
+</main>
+<script>
+  var msg = document.getElementById("msg");
+  window.sextaNative = function (ev) {
+    if (ev.type === "assistant" && ev.text) msg.textContent = ev.text;
+  };
+  document.getElementById("wake").addEventListener("click", function () {
+    msg.textContent = "Mandando o sinal para o PC…";
+    document.body.classList.add("waking");
+    if (window.SextaNative && SextaNative.wakePc) SextaNative.wakePc();
+    // o app fica conferindo e abre a Sexta-Feira sozinho quando o PC voltar (até ~2 min)
+  });
+  document.getElementById("retry").addEventListener("click", function () {
+    if (window.SextaNative) SextaNative.retry();
+  });
+</script>
+</body>
+</html>

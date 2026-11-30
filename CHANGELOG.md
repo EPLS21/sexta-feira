@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## 2.1.0 — Assistente no celular
+
+- O celular **responde falando** quando você fala com ele.
+- Novo: **ouvir "Sexta-Feira" sempre** no celular, mesmo com a tela apagada (voz offline, no aparelho).
+- Novo: **ligar o PC à distância** (Wake-on-LAN): um celular que fica em casa recebe o pedido do outro pelo Tailscale.
+- Novo: tela **"O PC não respondeu"** no app, com o botão **Ligar o PC**; abre a Sexta-Feira sozinha quando o PC volta.
+- O PC informa o MAC da placa de rede ao conectar; rotas novas para o app do celular (token do aparelho).
+- Guia: `dispositivos/DOCUMENTATION/LIGAR_O_PC.md`.
+
 ## 2.0.1 — Correções de comandos
 
 - «Abra o explorador de arquivos» agora funciona (também aceita «arquivos», «gerenciador de arquivos», «explorer»).
