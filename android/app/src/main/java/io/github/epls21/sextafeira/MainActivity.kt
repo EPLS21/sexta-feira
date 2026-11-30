@@ -13,12 +13,15 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -26,6 +29,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 import java.util.Locale
 
 /**
@@ -35,6 +39,7 @@ import java.util.Locale
  * Depois: abre direto o endereço do PC (https://seu-pc.sua-rede.ts.net/m/), pelo Tailscale.
  * A interface é a mesma do PC; este app só acrescenta o que o navegador embutido não tem:
  * reconhecimento de voz, fala e notificações do Android (ponte "SextaNative").
+ * 2.1: assistente no celular (ouvir "Sexta-Feira" sempre), ligar o PC à distância e tela de PC desligado.
  */
 class MainActivity : Activity() {
 
@@ -45,6 +50,8 @@ class MainActivity : Activity() {
     private var ttsReady = false
     private val pendingSpeech = mutableListOf<Pair<String, String>>()
     private var listenAfterPermission = false
+    private var wakeAfterPermission = false
+    private val store by lazy { Store(this) }
 
     private val prefs by lazy { getSharedPreferences("sexta", MODE_PRIVATE) }
 
@@ -61,6 +68,13 @@ class MainActivity : Activity() {
             allowContentAccess = false
         }
         web.webViewClient = object : WebViewClient() {
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                // PC desligado ou sem Tailscale: mostra a tela do próprio app, com "Ligar o PC"
+                if (request.isForMainFrame && request.url.scheme == "https" && isOurPage(request.url)) {
+                    view.loadUrl("file:///android_asset/offline.html")
+                }
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url
                 if (isOurPage(url)) return false
@@ -73,6 +87,12 @@ class MainActivity : Activity() {
         setContentView(web)
         createNotificationChannel()
         if (savedInstanceState != null) web.restoreState(savedInstanceState) else openHome()
+        current = WeakReference(this)
+        if (store.paired) Thread { CoreApi(store).refreshWakeConfig() }.start()
+        if (store.relay) RelayService.start(this)
+        if (store.wakeWord && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            VoiceService.start(this)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -86,6 +106,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (current?.get() === this) current = null
         recognizer?.destroy()
         tts?.shutdown()
         web.destroy()
@@ -143,12 +164,14 @@ class MainActivity : Activity() {
     }
 
     inner class Bridge {
-        @JavascriptInterface fun version(): String = "2.0.0"
+        @JavascriptInterface fun version(): String = VERSION
 
         @JavascriptInterface fun scan() = main.post { scanQr() }
 
         @JavascriptInterface fun forget() = main.post {
-            prefs.edit().remove("base").apply()
+            VoiceService.stop(this@MainActivity)
+            RelayService.stop(this@MainActivity)
+            store.forget()
             web.clearHistory()
             openHome()
         }
@@ -162,6 +185,40 @@ class MainActivity : Activity() {
         @JavascriptInterface fun notify(text: String): String = showNotification(text)
 
         @JavascriptInterface fun canNotify(): Boolean = notificationsAllowed()
+
+        // ---- assistente no celular (2.1)
+        @JavascriptInterface fun setDevice(json: String) {
+            val o = runCatching { JSONObject(json) }.getOrNull() ?: return
+            val token = o.optString("token")
+            if (token.length in 20..200) store.token = token
+            store.deviceName = o.optString("name").take(40)
+            Thread { CoreApi(store).refreshWakeConfig() }.start()
+        }
+
+        @JavascriptInterface fun assistant(): String = assistantState(null).toString()
+
+        @JavascriptInterface fun setWakeWord(on: Boolean) = main.post { setWake(on) }
+
+        @JavascriptInterface fun setRelay(on: Boolean) = main.post { setRelayMode(on) }
+
+        @JavascriptInterface fun wakePc() {
+            Thread {
+                val text = Waker(store).wakePc()
+                emitAssistant(text)
+                // o Windows leva ~30–90 s para ligar e abrir a Sexta-Feira: quando responder, abre sozinho
+                if (!text.startsWith("O PC já está ligado")) {
+                    val api = CoreApi(store)
+                    val until = System.currentTimeMillis() + 150_000
+                    while (System.currentTimeMillis() < until) {
+                        Thread.sleep(5000)
+                        if (api.alive(3000)) { main.post { openHome() }; return@Thread }
+                    }
+                    emitAssistant("O PC não ligou. Veja se ele está preparado para ligar pela rede (Wake-on-LAN).")
+                }
+            }.start()
+        }
+
+        @JavascriptInterface fun retry() = main.post { openHome() }
 
         @JavascriptInterface fun askNotifications() = main.post {
             if (Build.VERSION.SDK_INT >= 33 && !notificationsAllowed()) {
@@ -182,6 +239,7 @@ class MainActivity : Activity() {
             return
         }
         recognizer?.destroy()
+        VoiceService.pause(this, true) // o microfone é um só: o serviço "Sexta-Feira" espera
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) = emit("listen", "state" to "start")
@@ -189,9 +247,13 @@ class MainActivity : Activity() {
                 override fun onRmsChanged(rmsdB: Float) = emit("listen", "state" to "level", "level" to rmsdB.toDouble())
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
-                override fun onError(error: Int) = emit("listen", "state" to "error", "text" to speechError(error))
+                override fun onError(error: Int) {
+                    VoiceService.pause(this@MainActivity, false)
+                    emit("listen", "state" to "error", "text" to speechError(error))
+                }
                 override fun onResults(results: Bundle) {
                     val text = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+                    VoiceService.pause(this@MainActivity, false)
                     emit("listen", "state" to "final", "text" to text)
                 }
                 override fun onPartialResults(partial: Bundle) {
@@ -280,11 +342,95 @@ class MainActivity : Activity() {
             listenAfterPermission = false
         }
         if (requestCode == REQ_NOTIFY) emit("notify-permission", "ok" to granted)
+        if (requestCode == REQ_WAKE) {
+            if (granted && wakeAfterPermission) setWake(true)
+            else if (!granted) emitAssistant("Sem permissão do microfone, não consigo ouvir “Sexta-Feira”.")
+            wakeAfterPermission = false
+        }
+    }
+
+    // ------------------------------------------------------------------ assistente (2.1)
+    private fun setWake(on: Boolean) {
+        if (!on) {
+            store.wakeWord = false
+            VoiceService.stop(this)
+            emitAssistant("Não estou mais ouvindo em segundo plano.")
+            return
+        }
+        val missing = listOfNotNull(
+            Manifest.permission.RECORD_AUDIO.takeIf { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED },
+            Manifest.permission.POST_NOTIFICATIONS.takeIf { Build.VERSION.SDK_INT >= 33 && !notificationsAllowed() },
+        )
+        if (missing.isNotEmpty()) {
+            wakeAfterPermission = true
+            requestPermissions(missing.toTypedArray(), REQ_WAKE)
+            return
+        }
+        store.wakeWord = true
+        askBatteryExemption()
+        VoiceService.start(this)
+        emitAssistant(if (VoiceModel.ready(this)) "Ouvindo “Sexta-Feira”." else
+            "Baixando a voz offline (~31 MB, só na primeira vez)…")
+    }
+
+    private fun setRelayMode(on: Boolean) {
+        store.relay = on
+        if (!on) {
+            RelayService.stop(this)
+            Thread { runCatching { CoreApi(store).unregisterRelay() } }.start()
+            emitAssistant("Este celular não liga mais o PC à distância.")
+            return
+        }
+        if (Waker.tailscaleAddress() == null) {
+            emitAssistant("Ligue o Tailscale neste celular; assim que ele conectar, este celular passa a ligar o PC.")
+        } else emitAssistant("Este celular liga o PC. Deixe-o em casa, no Wi-Fi e no carregador.")
+        askBatteryExemption()
+        if (Build.VERSION.SDK_INT >= 33 && !notificationsAllowed()) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+        }
+        RelayService.start(this)
+    }
+
+    /** Sem isso o Android pode suspender a escuta/o retransmissor com a tela apagada. Abre a tela do sistema. */
+    @SuppressLint("BatteryLife")
+    private fun askBatteryExemption() {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm.isIgnoringBatteryOptimizations(packageName)) return
+        runCatching {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        }
+    }
+
+    private fun assistantState(text: String?): JSONObject {
+        val o = JSONObject().put("type", "assistant").put("wake", store.wakeWord).put("relay", store.relay)
+        val cfg = store.wakeConfig
+        val note = text ?: when {
+            store.relay && cfg?.optBoolean("is_relay") == true -> "Este celular liga o PC (fica em casa)."
+            store.relay -> "Este celular vai ligar o PC assim que o Tailscale conectar."
+            cfg?.optString("relay_name", "")?.let { it.isNotBlank() && it != "null" } == true ->
+                "Para ligar o PC fora de casa, uso o ${cfg.optString("relay_name")}."
+            else -> "Para ligar o PC fora de casa, ative “Este celular fica em casa” no outro celular."
+        }
+        return o.put("text", note)
+    }
+
+    private fun emitAssistant(text: String) {
+        val o = assistantState(text)
+        main.post { web.evaluateJavascript("window.sextaNative && window.sextaNative($o)", null) }
     }
 
     companion object {
         private const val CHANNEL = "sexta-avisos"
         private const val REQ_MIC = 1
         private const val REQ_NOTIFY = 2
+        private const val REQ_WAKE = 3
+        const val VERSION = "2.1.0"
+
+        @Volatile private var current: WeakReference<MainActivity>? = null
+
+        /** Os serviços avisam a página (se o app estiver aberto). */
+        fun assistantChanged(ctx: android.content.Context, text: String) {
+            current?.get()?.emitAssistant(text)
+        }
     }
 }

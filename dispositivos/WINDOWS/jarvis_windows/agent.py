@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import asyncio
 import re
 import time
 import tomllib
@@ -124,10 +125,24 @@ class DeviceAgent:
             "speak": self._speak,
         }
         self.capabilities = sorted(a for a in self._handlers if "windows" in CATALOG[a].platforms)
+        self._macs: list[str] | None = None
 
     # ---------------------------------------------------------------- mensagens
     def hello(self) -> dict:
-        return {"type": "hello", "capabilities": self.capabilities, "version": __version__}
+        msg = {"type": "hello", "capabilities": self.capabilities, "version": __version__}
+        macs = self._wake_macs()
+        if macs:
+            msg["wake_macs"] = macs  # para os celulares conseguirem ligar este PC depois
+        return msg
+
+    def _wake_macs(self) -> list[str]:
+        if self._macs is None:
+            try:
+                self._macs = list(getattr(self.backend, "wake_macs", lambda: [])())
+            except Exception as exc:  # noqa: BLE001 - sem MAC só não dá para ligar à distância
+                log.info("Não consegui ler o MAC da placa de rede: %s", exc)
+                self._macs = []
+        return self._macs
 
     def handle_message(self, msg: dict) -> list[dict]:
         kind = msg.get("type")
@@ -300,4 +315,5 @@ class DeviceAgent:
     # -------------------------------------------------------------- conexão real
     async def run(self, core_url: str, token: str) -> None:
         """Conecta ao Core com reconexão automática (laço compartilhado em jarvis_protocol.client)."""
+        await asyncio.to_thread(self._wake_macs)  # PowerShell leva ~1 s: fora do laço de eventos
         await serve_forever(self, core_url, token)

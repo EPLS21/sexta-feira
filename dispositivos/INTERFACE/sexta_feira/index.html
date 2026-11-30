@@ -102,6 +102,11 @@
         <div class="field"><span>Desempenho da animação</span><output id="fpsOut">medindo…</output></div>
         <div class="field phone-only"><span>Este celular</span>
           <div class="row"><button class="btn" id="notifyBtn">Permitir notificações</button><button class="btn danger" id="forgetBtn">Desconectar</button></div></div>
+        <div class="field phone-only assist" id="assistBox" hidden><span>Assistente no celular</span>
+          <label class="switch"><input type="checkbox" id="wakeInput"><span>Ouvir “Sexta-Feira” sempre, mesmo com a tela apagada</span></label>
+          <label class="switch"><input type="checkbox" id="relayInput"><span>Este celular fica em casa e liga o PC</span></label>
+          <div class="row"><button class="btn" id="wakePcBtn">Ligar o PC agora</button></div>
+          <p class="muted" id="assistMsg" aria-live="polite"></p></div>
         <p class="muted pc-only">A voz do PC usa a palavra “Sexta-Feira”. Ações sensíveis, como desligar o PC, sempre pedem o seu clique para confirmar.</p>
       </div>
     </section>

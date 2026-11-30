@@ -196,7 +196,9 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .field > span { color: var(--muted); font-size: 12.5px; }
 .field input { background: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
 .switch { display: flex; gap: 10px; align-items: center; }
-.switch input { width: 18px; height: 18px; accent-color: var(--amber); }
+.switch input { width: 18px; height: 18px; accent-color: var(--amber); flex: none; }
+.assist { gap: 12px; }
+.assist .muted { margin: 0; font-size: 13px; }
 output { font-size: 15px; }
 
 /* ------------------------------------------------------------------ botões */

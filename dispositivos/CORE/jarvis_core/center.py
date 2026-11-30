@@ -1,6 +1,7 @@
 """Device Center: dispositivos, pareamento, fila de comandos, confirmações e emergência."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
@@ -325,6 +326,8 @@ class DeviceCenter:
                 self.db.execute("UPDATE devices SET capabilities=? WHERE id=?", (json.dumps(caps), dev["id"]))
             if msg.get("controller") is True:
                 self.controllers.add(dev["id"])
+            if dev["kind"] == "windows" and "wake_macs" in msg:
+                self._store_wake_macs(dev, msg.get("wake_macs"))
             await self.broadcast()
             await self.deliver_pending(dev["id"])
         elif kind == "ack" and cid:
@@ -371,6 +374,100 @@ class DeviceCenter:
             detail = "Ação sensível: confirme no PC para executar."
         return {**reply, "ok": cmd["status"] != Status.REJECTED, "status": cmd["status"], "id": cmd["id"],
                 "summary": cmd.get("summary"), "target_name": cmd.get("target_name"), "detail": detail}
+
+    # ------------------------------------------------------------ ligar o PC (Wake-on-LAN)
+    # O PC desligado não tem Core. Por isso o Core entrega, enquanto o PC está ligado, o que os celulares
+    # precisam para ligá-lo depois: o MAC da placa de rede, uma chave e o endereço do celular que fica em
+    # casa (retransmissor). O retransmissor só aceita pedidos assinados com essa chave e só sabe fazer uma
+    # coisa: mandar o "pacote mágico" na rede de casa.
+    _MAC = re.compile(r"^[0-9A-F]{2}(?:[:-][0-9A-F]{2}){5}$")
+
+    def _kv_get(self, key: str) -> str | None:
+        row = self.db.one("SELECT value FROM kv WHERE key=?", (key,))
+        return row["value"] if row else None
+
+    def _kv_set(self, key: str, value: str) -> None:
+        self.db.execute("INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (key, value))
+
+    def _store_wake_macs(self, dev: dict, macs: object) -> None:
+        if not isinstance(macs, list):
+            return
+        clean = []
+        for m in macs[:4]:
+            if isinstance(m, str) and self._MAC.match(m.strip().upper()):
+                mac = m.strip().upper().replace("-", ":")
+                if mac not in clean and mac != "00:00:00:00:00:00":
+                    clean.append(mac)
+        if clean:
+            self._kv_set("wake_pc", json.dumps({"device_id": dev["id"], "name": dev["name"], "macs": clean}))
+
+    def wake_key(self) -> str:
+        key = self._kv_get("wake_key")
+        if not key:
+            key = secrets.token_hex(32)
+            self._kv_set("wake_key", key)
+        return key
+
+    @staticmethod
+    def _tailscale_address(address: object) -> str | None:
+        """Só endereços da rede Tailscale (100.64.0.0/10 ou fd7a:115c:a1e0::/48): o retransmissor nunca fica
+        exposto na internet nem na rede local."""
+        try:
+            ip = ipaddress.ip_address(str(address).strip())
+        except ValueError:
+            return None
+        nets = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+        return str(ip) if any(ip in n for n in nets) else None
+
+    def register_relay(self, dev: dict, address: object, port: object) -> dict:
+        if dev["kind"] != "android":
+            raise ValueError("Só um celular pode ser o retransmissor.")
+        ip = self._tailscale_address(address)
+        if ip is None:
+            raise ValueError("O retransmissor precisa de um endereço do Tailscale (100.x.y.z). "
+                             "Ligue o Tailscale neste celular.")
+        if not isinstance(port, int) or not 1024 <= port <= 65535:
+            raise ValueError("Porta inválida.")
+        self._kv_set("wake_relay", json.dumps({"device_id": dev["id"], "name": dev["name"], "address": ip,
+                                               "port": port, "updated_at": self.now()}))
+        self.log("device", f"«{dev['name']}» agora liga o PC à distância (retransmissor).", device_id=dev["id"])
+        return {"ok": True, "key": self.wake_key(), **self.wake_config(dev)}
+
+    def unregister_relay(self, dev: dict) -> bool:
+        relay = json.loads(self._kv_get("wake_relay") or "null")
+        if not relay or relay.get("device_id") != dev["id"]:
+            return False
+        self.db.execute("DELETE FROM kv WHERE key='wake_relay'")
+        self.log("device", f"«{dev['name']}» deixou de ser o retransmissor.", device_id=dev["id"])
+        return True
+
+    def wake_config(self, dev: dict) -> dict:
+        if dev["kind"] != "android":
+            raise ValueError("Só os celulares ligam o PC à distância.")
+        pc = json.loads(self._kv_get("wake_pc") or "null")
+        relay = json.loads(self._kv_get("wake_relay") or "null")
+        if relay:
+            alive = self.db.one("SELECT 1 FROM devices WHERE id=? AND revoked=0", (relay["device_id"],))
+            relay = relay if alive else None
+        host = relay["address"] if relay else None
+        if host and ":" in host:
+            host = f"[{host}]"
+        return {"pc_name": pc["name"] if pc else None, "macs": pc["macs"] if pc else [],
+                "key": self.wake_key(), "relay_name": relay["name"] if relay else None,
+                "relay_url": f"http://{host}:{relay['port']}" if relay else None,
+                "is_relay": bool(relay and relay["device_id"] == dev["id"])}
+
+    def device_command(self, dev: dict, cid: str) -> dict | None:
+        """Situação de um comando pedido por este celular (para ele falar o resultado)."""
+        cmd = self.get_command(cid)
+        if cmd is None or cmd["origin"] != dev["id"]:
+            return None
+        detail = (cmd.get("result") or {}).get("detail")
+        if cmd["status"] == Status.PENDING_CONFIRMATION:
+            detail = "Ação sensível: confirme no PC para executar."
+        return {"id": cmd["id"], "status": cmd["status"], "summary": cmd["summary"],
+                "target_name": cmd["target_name"], "detail": detail}
 
     # ---------------------------------------------------------------- emergência
     async def emergency(self) -> dict:

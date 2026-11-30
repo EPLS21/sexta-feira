@@ -213,6 +213,11 @@ window.SextaNative = {
   notify: (text) => { window.__calls.push(["notify", text]); return window.__notifyAnswer || "ok"; },
   canNotify: () => true,
   askNotifications: () => window.__calls.push(["askNotifications"]),
+  setDevice: (json) => window.__calls.push(["setDevice", JSON.parse(json)]),
+  assistant: () => JSON.stringify({wake: false, relay: true, text: "Este celular liga o PC."}),
+  setWakeWord: (on) => window.__calls.push(["wake", on]),
+  setRelay: (on) => window.__calls.push(["relay", on]),
+  wakePc: () => window.__calls.push(["wakePc"]),
 };
 """
 
@@ -248,6 +253,27 @@ def test_app_microphone_sends_the_spoken_request_to_the_pc(server, browser):
     reqs = [m for m in sent if m["type"] == "request"]
     assert reqs and reqs[0]["text"] == "abra o bloco de notas no computador"  # sem o "Sexta-Feira,"
     assert ["listen"] in page.evaluate("window.__calls")
+    # pedido falado: a resposta sai falada no celular (sem as aspas «»)
+    page.wait_for_timeout(300)
+    assert ["speak", "Certo. Abrir aplicativo bloco de notas no PC."] in page.evaluate("window.__calls")
+    assert errors == []
+
+
+def test_app_assistant_settings_talk_to_android(server, browser):
+    page, errors, _ = _native_phone(server, browser)
+    calls = page.evaluate("window.__calls")
+    dev = next(c[1] for c in calls if c[0] == "setDevice")
+    assert dev["token"] == server["devices"]["POCO F7"]["token"] and dev["name"] == "POCO F7"
+    page.click(".nav[data-page='settings']")
+    assert page.locator("#assistBox").is_visible()
+    assert page.locator("#relayInput").is_checked() and not page.locator("#wakeInput").is_checked()
+    assert "liga o PC" in page.locator("#assistMsg").inner_text()
+    page.check("#wakeInput")
+    page.click("#wakePcBtn")
+    page.evaluate("window.sextaNative({type: 'assistant', wake: true, relay: false, text: 'Ouvindo “Sexta-Feira”.'})")
+    assert not page.locator("#relayInput").is_checked()
+    calls = page.evaluate("window.__calls")
+    assert ["wake", True] in calls and ["wakePc"] in calls
     assert errors == []
 
 
