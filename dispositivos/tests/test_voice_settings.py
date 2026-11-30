@@ -78,11 +78,21 @@ def test_tts_lists_voices_and_makes_audio(fake_ps):
         t.synth("   ")
 
 
-def test_tts_reports_powershell_errors(fake_ps):
+def test_broken_voice_falls_back_to_the_automatic_voice(fake_ps):
     fake_ps.voices.append("quebrada")
     t = WindowsTts(runner=lambda: fake_ps)
-    with pytest.raises(TtsError, match="voz quebrada"):
-        t.synth("teste", "quebrada")
+    audio = t.synth("teste", "quebrada")
+    assert audio.startswith(b"RIFF") and fake_ps.requests[-1]["voice"] == ""
+
+
+def test_32_bit_only_voice_uses_the_32_bit_powershell():
+    """Vozes como "IVONA 2 Ricardo OEM" só funcionam no PowerShell de 32 bits."""
+    ps64, ps32 = FakePowerShell(voices=("Microsoft Maria Desktop", "quebrada")), FakePowerShell(voices=("Microsoft Maria Desktop",))
+    ps32.voices.append("IVONA 2 Ricardo OEM")
+    t = WindowsTts(runners=[lambda: ps64, lambda: ps32])
+    assert {v["name"] for v in t.voices()} == {"Microsoft Maria Desktop", "quebrada", "IVONA 2 Ricardo OEM"}
+    t.synth("Olá", "IVONA 2 Ricardo OEM")
+    assert ps32.requests[-1]["voice"] == "IVONA 2 Ricardo OEM" and ps64.requests[-1]["op"] == "voices"
 
 
 def test_settings_changed_on_phone_show_up_on_pc(tts_client, admin):

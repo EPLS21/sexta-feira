@@ -315,6 +315,7 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.time,
         try:
             audio = await asyncio.to_thread(tts.synth, str(body.get("text", ""))[:400], voice, rate * 2)
         except TtsError as exc:
+            logging.getLogger("jarvis").warning("Voz do PC: %s", exc)
             raise ApiError(503, str(exc))
         return Response(audio, media_type="audio/wav")
 

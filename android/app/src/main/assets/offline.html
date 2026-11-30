@@ -24,6 +24,7 @@
   button:active { transform: scale(.97); }
   #wake { background:var(--amber); color:#1b1208; }
   #retry { background:var(--ink2); color:var(--text); }
+  .link { background:none; color:var(--muted); font-weight:500; font-size:15px; padding:10px; text-decoration:underline; }
   @media (prefers-reduced-motion: reduce) { body.waking .mark { animation:none; } }
 </style>
 </head>
@@ -35,17 +36,22 @@
   <p id="msg" aria-live="polite"></p>
   <button id="wake">Ligar o PC</button>
   <button id="retry">Tentar de novo</button>
+  <button id="scan" class="link">Conectar de novo (ler QR Code do PC)</button>
 </main>
 <script>
   var msg = document.getElementById("msg");
   window.sextaNative = function (ev) {
-    if (ev.type === "assistant" && ev.text) msg.textContent = ev.text;
+    if ((ev.type === "assistant" || (ev.type === "scan" && !ev.ok)) && ev.text) msg.textContent = ev.text;
   };
   document.getElementById("wake").addEventListener("click", function () {
     msg.textContent = "Mandando o sinal para o PC…";
     document.body.classList.add("waking");
     if (window.SextaNative && SextaNative.wakePc) SextaNative.wakePc();
     // o app fica conferindo e abre a Sexta-Feira sozinho quando o PC voltar (até ~2 min)
+  });
+  document.getElementById("scan").addEventListener("click", function () {
+    msg.textContent = "Antes, confira se o Tailscale está ligado neste celular, com a mesma conta do PC.";
+    if (window.SextaNative) SextaNative.scan();
   });
   document.getElementById("retry").addEventListener("click", function () {
     if (window.SextaNative) SextaNative.retry();

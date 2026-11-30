@@ -26,7 +26,7 @@ def _need_windows() -> None:
 _SPEAK_SCRIPT = (
     "Add-Type -AssemblyName System.Speech;"
     "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;"
-    "if ($env:JARVIS_VOICE) { try { $s.SelectVoice($env:JARVIS_VOICE) } catch {} } else {"
+    "if ($env:JARVIS_VOICE) { $s.SelectVoice($env:JARVIS_VOICE) } else {"
     "try { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Male,"
     "[System.Speech.Synthesis.VoiceAge]::Adult,0,[System.Globalization.CultureInfo]::GetCultureInfo('pt-BR')) } catch {} };"
     "$s.Rate = [int]$env:JARVIS_RATE;"
@@ -200,9 +200,17 @@ class WindowsBackend:
         """Mesma voz e velocidade escolhidas nos Ajustes (valem para o PC e o celular)."""
         _need_windows()
         env = {**os.environ, "JARVIS_TEXT": text, "JARVIS_VOICE": voice[:80], "JARVIS_RATE": str(max(-10, min(10, rate)))}
-        r = subprocess.run(["powershell", "-NoProfile", "-Command", _SPEAK_SCRIPT],
-                           env=env, capture_output=True, timeout=60,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        exes = ["powershell"]
+        ps32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "SysWOW64", "WindowsPowerShell", "v1.0",
+                            "powershell.exe")
+        if voice and os.path.isfile(ps32):
+            exes.insert(0, ps32)   # vozes de terceiros (ex.: IVONA) costumam existir só em 32 bits
+        for exe in exes:
+            r = subprocess.run([exe, "-NoProfile", "-Command", _SPEAK_SCRIPT],
+                               env=env, capture_output=True, timeout=60,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if r.returncode == 0:
+                break
         if r.returncode != 0:
             raise BackendError("A síntese de voz do Windows falhou.")
         return "fala concluída"
