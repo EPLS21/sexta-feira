@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="dark">
+  <title>island:236x62</title>
+  <link rel="stylesheet" href="island.css">
+  <script type="module" src="island.js"></script>
+</head>
+<body>
+  <div class="island" id="island" data-view="idle" role="status" aria-live="polite">
+    <div class="view idle">
+      <span class="pulse" aria-hidden="true"></span>
+      <span class="time" id="time">--:--</span>
+      <span class="devs" id="devs"></span>
+    </div>
+    <div class="view listening">
+      <span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+      <span class="text" id="listenText">Ouvindo…</span>
+    </div>
+    <div class="view message">
+      <span class="badge" id="msgBadge"></span>
+      <span class="stack"><b id="msgTitle"></b><span id="msgDetail"></span></span>
+    </div>
+    <div class="view confirm">
+      <span class="stack"><b id="cfTitle">Confirmar ação</b><span id="cfDetail"></span></span>
+      <span class="btns"><button id="cfYes" class="yes">Confirmar</button><button id="cfNo">Recusar</button></span>
+    </div>
+    <div class="view panel">
+      <div class="big"><span id="bigTime">--:--</span><span id="bigDate"></span></div>
+      <ul class="plist" id="plist"></ul>
+    </div>
+  </div>
+</body>
+</html>

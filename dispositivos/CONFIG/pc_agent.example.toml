@@ -1,0 +1,23 @@
+# Agente do PC: copie para CONFIG\pc_agent.toml (o install.bat faz isso se o arquivo não existir).
+# O JARVIS só executa o que estiver listado aqui. Nenhum caminho ou programa vem da rede.
+# Dica: aspas simples evitam problemas com a barra invertida do Windows.
+
+[projects]
+# "abra meu projeto" usa o projeto chamado default; "abra o projeto site" usa o chamado site.
+default = '%USERPROFILE%\Documents\MeuProjeto'
+# site = 'D:\dev\meu-site'
+
+[editor]
+# Programa que abre o projeto. Sem esta seção, o projeto abre no Explorador de Arquivos.
+command = ["code"]
+
+[apps]
+# Aplicativos que "abra o <nome>" pode iniciar. Já vêm: bloco de notas, calculadora, explorador, paint.
+# navegador = ['C:\Program Files\Google\Chrome\Application\chrome.exe']
+
+[search]
+# Pastas onde "pesquise arquivos" e "abra o arquivo" podem olhar (e só elas).
+roots = ['%USERPROFILE%\Documents', '%USERPROFILE%\Desktop']
+
+[security]
+clock_skew_seconds = 300      # tolerância de relógio entre o PC e o Core para validar comandos
