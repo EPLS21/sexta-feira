@@ -58,6 +58,48 @@ def match_app(name: str, apps: dict[str, list[str]]) -> tuple[str, list[str]] | 
         k = hits[0]
         return k, apps[k]
     return None
+
+
+_NOT_APPS = ("desinstal", "uninstall", "remover", "readme", "leia-me", "ajuda", "help", "manual", "site da web",
+             "website", "documenta", "release notes", "notas da vers")
+
+
+# Terminais e ferramentas de sistema não abrem por comando remoto (mesmo sem argumentos).
+_BLOCKED = ("prompt de comando", "command prompt", "powershell", "terminal", "editor do registro",
+            "registry editor", "regedit", "cmd")
+
+
+def is_blocked_app(app_name: str, app_id: str = "") -> bool:
+    f = f"{fold(app_name)} {fold(app_id)}"
+    return any(b in f for b in _BLOCKED)
+
+
+def match_installed(name: str, apps: list[tuple[str, str]]) -> tuple[str, str] | None:
+    """Escolhe, entre os apps do menu Iniciar, o que melhor corresponde ao nome pedido."""
+    key = _FILLER.sub("", fold(name)).strip()
+    if not key:
+        return None
+    best, best_score = None, 0
+    for app_name, app_id in apps:
+        f = fold(app_name)
+        if any(bad in f for bad in _NOT_APPS):
+            continue
+        words = f.split()
+        if f == key:
+            score = 100
+        elif f.startswith(key + " ") or f.startswith(key):
+            score = 80 - len(f) / 100
+        elif key in words or (" " in key and key in f):
+            score = 60 - len(f) / 100
+        elif all(w in words for w in key.split()):
+            score = 40 - len(f) / 100
+        else:
+            continue
+        if score > best_score:
+            best, best_score = (app_name, app_id), score
+    return best
+
+
 SHUTDOWN_DELAY = 60
 
 
@@ -126,6 +168,8 @@ class DeviceAgent:
         }
         self.capabilities = sorted(a for a in self._handlers if "windows" in CATALOG[a].platforms)
         self._macs: list[str] | None = None
+        self._apps_cache: list[tuple[str, str]] | None = None
+        self._apps_at = 0.0
         self.voice, self.rate = "", 0   # voz escolhida nos Ajustes (chega do Core)
 
     # ---------------------------------------------------------------- mensagens
@@ -225,11 +269,33 @@ class DeviceAgent:
         self.backend.open_path(path)
         return f"Abertura da pasta do projeto «{project}» solicitada ao Windows: {path} (a janela não é verificada)."
 
+    def _installed(self) -> list[tuple[str, str]]:
+        """Apps do menu Iniciar (guardados por 5 min; atualiza na hora se o pedido não for achado)."""
+        if self._apps_cache is None or time.monotonic() - self._apps_at > 300:
+            self._apps_cache = list(self.backend.installed_apps())
+            self._apps_at = time.monotonic()
+        return self._apps_cache
+
     def _open_app(self, app: str) -> str:
         found = match_app(app, self.config.apps)
-        if found is None:
-            raise AgentError(f"O aplicativo «{app}» não está na lista permitida do PC (CONFIG/pc_agent.toml, [apps]).")
-        return f"Aplicativo «{app}» iniciado: {self.backend.launch(list(found[1]))}."
+        if found is not None:
+            return f"Aplicativo «{app}» iniciado: {self.backend.launch(list(found[1]))}."
+        # qualquer app instalado no PC, pelo nome que aparece no menu Iniciar (sem caminho nem argumentos)
+        if is_blocked_app(app):
+            raise AgentError(f"«{app}» não pode ser aberto por comando remoto, por segurança.")
+        try:
+            hit = match_installed(app, self._installed())
+            if hit is None and time.monotonic() - self._apps_at > 10:
+                self._apps_cache = None
+                hit = match_installed(app, self._installed())
+        except BackendError as exc:
+            raise AgentError(str(exc)) from None
+        if hit is None:
+            raise AgentError(f"Não encontrei «{app}» instalado no PC. Diga o nome como aparece no menu Iniciar.")
+        if is_blocked_app(hit[0], hit[1]):
+            raise AgentError(f"«{hit[0]}» não pode ser aberto por comando remoto, por segurança.")
+        self.backend.launch_installed(hit[1])
+        return f"Abrindo «{hit[0]}»."
 
     def _close_app(self, app: str) -> str:
         found = match_app(app, self.config.apps)
@@ -243,6 +309,12 @@ class DeviceAgent:
             if not simple:
                 raise AgentError("Diga qual aplicativo fechar.")
             names = [simple + ".exe"]
+            try:  # app do menu Iniciar cujo AppID aponta para um .exe (ex.: ...\\Spotify.exe)
+                hit = match_installed(app, self._installed())
+            except BackendError:
+                hit = None
+            if hit and hit[1].lower().endswith(".exe"):
+                names.append(re.split(r"[\\/]", hit[1])[-1].lower())
         closed = self.backend.close_windows(names)
         if not closed:
             raise AgentError(f"Nenhuma janela de «{app}» está aberta.")

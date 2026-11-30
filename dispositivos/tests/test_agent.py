@@ -22,8 +22,23 @@ TOKEN = "token-de-teste-do-pc"
 
 
 class FakeBackend:
+    START_APPS = [("Spotify", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"),
+                  ("Discord", r"C:\Users\eu\AppData\Local\Discord\Update.exe --processStart Discord.exe"),
+                  ("Desinstalar Discord", "uninstall-discord"),
+                  ("Google Chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+                  ("Windows PowerShell", "{1AC14E77}\\WindowsPowerShell\\v1.0\\powershell.exe"),
+                  ("Prompt de Comando", "{1AC14E77}\\cmd.exe"),
+                  ("Steam", r"C:\Program Files (x86)\Steam\steam.exe")]
+
     def __init__(self):
         self.calls = []
+
+    def installed_apps(self):
+        return list(self.START_APPS)
+
+    def launch_installed(self, app_id):
+        self.calls.append(("launch_installed", app_id))
+        return "aberto pelo menu Iniciar"
 
     def launch(self, argv):
         self.calls.append(("launch", list(argv)))
@@ -213,13 +228,34 @@ def test_open_project_reports_missing_folder_and_no_config(config, backend, tree
     assert backend.calls == []
 
 
-def test_open_app_only_from_allowlist(agent, backend):
+def test_open_app_from_allowlist_or_start_menu_never_shells(agent, backend):
     ok = last(agent.handle_message(signed("open_app", {"app": "Bloco de Notas"}, cid="a1")))
     assert ok["ok"] and backend.calls == [("launch", ["notepad.exe"])]
-    for evil in ("cmd", "powershell -c calc", "notepad; calc", "C:\\Windows\\System32\\cmd.exe"):
+    for evil in ("cmd", "powershell -c calc", "notepad; calc", "C:\\Windows\\System32\\cmd.exe",
+                 "prompt de comando", "windows powershell", "terminal"):
         result = last(agent.handle_message(signed("open_app", {"app": evil}, cid=f"e-{evil}")))
-        assert result["ok"] is False and "lista permitida" in result["detail"]
+        assert result["ok"] is False, evil
     assert len(backend.calls) == 1
+
+
+def test_open_any_installed_app_by_name(agent, backend):
+    r = last(agent.handle_message(signed("open_app", {"app": "Spotify"}, cid="s1")))
+    assert r["ok"] and "Spotify" in r["detail"]
+    assert backend.calls[-1] == ("launch_installed", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify")
+    last(agent.handle_message(signed("open_app", {"app": "o discord"}, cid="s2")))
+    assert "Discord.exe" in backend.calls[-1][1] and "uninstall" not in backend.calls[-1][1]
+    last(agent.handle_message(signed("open_app", {"app": "chrome"}, cid="s3")))
+    assert backend.calls[-1][1].endswith("chrome.exe")
+    r = last(agent.handle_message(signed("open_app", {"app": "photoshop"}, cid="s4")))
+    assert r["ok"] is False and "Não encontrei" in r["detail"]
+
+
+def test_match_installed_prefers_the_real_app():
+    from jarvis_windows.agent import match_installed
+    apps = [("Steam", "steam.exe"), ("Steam Link", "link"), ("Desinstalar Steam", "x")]
+    assert match_installed("steam", apps) == ("Steam", "steam.exe")
+    assert match_installed("steam link", apps) == ("Steam Link", "link")
+    assert match_installed("", apps) is None
 
 
 def test_search_files_stays_in_roots_and_skips_hidden(agent):

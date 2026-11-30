@@ -7,6 +7,7 @@ com `python -m jarvis_windows check` e testes manuais.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -39,7 +40,37 @@ _MACS_SCRIPT = ("Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | "
                 "ForEach-Object { $_.MacAddress }")
 
 
+_START_APPS_SCRIPT = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8;"
+                      "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress")
+_APPID = re.compile(r"^[^\x00-\x1f\"<>|]{1,512}$")
+
+
 class WindowsBackend:
+    # --- aplicativos instalados (menu Iniciar): abre qualquer app instalado, só pelo nome
+    def installed_apps(self) -> list[tuple[str, str]]:
+        """(nome, AppID) de tudo que aparece no menu Iniciar (programas e apps da Microsoft Store)."""
+        _need_windows()
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _START_APPS_SCRIPT],
+                             capture_output=True, text=True, encoding="utf-8", timeout=30,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        import json
+        try:
+            data = json.loads(out.stdout or "[]")
+        except ValueError:
+            raise BackendError("Não consegui listar os aplicativos instalados.") from None
+        if isinstance(data, dict):
+            data = [data]
+        return [(str(d.get("Name", "")), str(d.get("AppID", ""))) for d in data if d.get("Name") and d.get("AppID")]
+
+    def launch_installed(self, app_id: str) -> str:
+        """Abre um app do menu Iniciar pelo AppID (o mesmo que clicar nele). Sem argumentos extras."""
+        _need_windows()
+        if not _APPID.match(app_id):
+            raise BackendError("Aplicativo inválido.")
+        subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + app_id], shell=False, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return "aberto pelo menu Iniciar"
+
     # --- rede (para ligar o PC à distância)
     def wake_macs(self) -> list[str]:
         """MACs das placas de rede físicas conectadas (cabo primeiro). Só leitura."""
