@@ -57,6 +57,11 @@ _rule(r"^(?:alterne|troque|mude)\s+(?:de\s+|a\s+|para\s+(?:a\s+)?)?(?:proxima\s+
 _rule(r"^maximiz\w*(?:\s+(?:a\s+)?janela(?:\s+ativa)?)?$", "window", lambda m, cut: {"op": "maximize_active"})
 _rule(r"^minimiz\w*(?:\s+(?:a\s+)?janela(?:\s+ativa)?)?$", "window", lambda m, cut: {"op": "minimize_active"})
 _rule(r"^(?:feche|fechar|encerre)\s+(?:a\s+)?janela(?:\s+ativa)?$", "close_window")
+_rule(r"^(?:fech\w*|encerr\w*)\s+(?:todas|todos|tudo)(?:\s+(?:as|os))?"
+      r"(?:\s+(?:janelas?|paginas?|abas?|programas?|aplicativos?|apps?|coisas?))?(?:\s+abert[ao]s)?$",
+      "close_all_windows")
+_rule(rf"^(?:fech\w*|encerr\w*)\s+{_ARTS}(?:(?:aplicativo|app|programa)\s+(?:do\s+|da\s+)?)?(?P<a>.+)$",
+      "close_app", lambda m, cut: {"app": cut("a")})
 _rule(r"^(?:bloquei\w*|trav\w*)\s+(?:(?:o|a|meu|minha)\s+)?(?:tela|computador|pc|notebook)$", "lock_screen")
 _rule(r"^deslig\w*\s+(?:(?:o|a|meu|minha)\s+)?(?:computador|pc|notebook|maquina)$", "shutdown_pc")
 _rule(r"^(?:mand\w*|envi\w*)\s+(?:uma?\s+)?(?:notificacao|aviso|mensagem|alerta)\s*"
@@ -114,7 +119,7 @@ def resolve_target(action: str, devices: list[dict], explicit: str | None, menti
         if dev is None:
             return None, [], "Dispositivo desconhecido."
         if action not in dev["capabilities"]:
-            return None, [], f"{dev['name']} não suporta «{label}»."
+            return None, [], f"{dev['name']} não suporta «{label}». Toque em Automático ou escolha outro aparelho."
         return dev["id"], [], None
     pool = capable
     if mentioned is not None:

@@ -47,6 +47,9 @@ class WindowsBackend:
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.8)
         code = proc.poll()
+        if os.path.basename(exe).lower() == "explorer.exe" and code in (0, 1):
+            # o explorer.exe repassa o pedido ao Explorador que já está aberto e sai com código 1: é o normal
+            return "pedido enviado ao Explorador de Arquivos"
         if code not in (None, 0):
             raise BackendError(f"O programa terminou com erro (código {code}).")
         return f"processo {proc.pid} iniciado"
@@ -100,6 +103,61 @@ class WindowsBackend:
         if not u.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE: o programa ainda pode pedir para salvar
             raise BackendError("O Windows recusou o pedido de fechamento.")
         return f"pedido de fechamento enviado à janela «{buf.value or 'sem título'}»"
+
+    def _top_windows(self) -> list[tuple[int, str, str]]:
+        """Janelas de programas visíveis: (hwnd, título, executável em minúsculas). Sem a área de trabalho,
+        a barra de tarefas, janelas de ferramenta e as janelas da própria Sexta-Feira."""
+        import ctypes
+        from ctypes import wintypes
+        u = self._user32()
+        k = ctypes.windll.kernel32
+        k.OpenProcess.restype = wintypes.HANDLE
+        own = os.getpid()
+        skip_classes = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow"}
+        found: list[tuple[int, str, str]] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def visit(hwnd, _):
+            if not u.IsWindowVisible(hwnd) or u.GetWindow(hwnd, 4):  # GW_OWNER: janelas filhas de diálogo
+                return True
+            if u.GetWindowLongW(hwnd, -20) & 0x80:  # WS_EX_TOOLWINDOW
+                return True
+            title = ctypes.create_unicode_buffer(256)
+            u.GetWindowTextW(hwnd, title, 256)
+            cls = ctypes.create_unicode_buffer(128)
+            u.GetClassNameW(hwnd, cls, 128)
+            if not title.value or cls.value in skip_classes:
+                return True
+            pid = wintypes.DWORD()
+            u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == own:
+                return True
+            exe = ""
+            h = k.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if h:
+                buf = ctypes.create_unicode_buffer(520)
+                size = wintypes.DWORD(520)
+                if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                    exe = os.path.basename(buf.value).lower()
+                k.CloseHandle(h)
+            found.append((hwnd, title.value, exe))
+            return True
+
+        u.EnumWindows(visit, 0)
+        return found
+
+    def close_windows(self, exe_names: list[str] | None) -> list[str]:
+        """Pede para fechar (WM_CLOSE) as janelas desses executáveis, ou de todos os programas (None).
+        Devolve os títulos das janelas que receberam o pedido."""
+        u = self._user32()
+        wanted = {n.lower() for n in exe_names} if exe_names else None
+        closed = []
+        for hwnd, title, exe in self._top_windows():
+            if wanted is not None and exe not in wanted:
+                continue
+            if u.PostMessageW(hwnd, 0x0010, 0, 0):
+                closed.append(title)
+        return closed
 
     # --- sistema
     def lock(self) -> str:

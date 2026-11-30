@@ -226,3 +226,25 @@ def test_activity_log_records_events_without_secrets(client, admin, fleet):
     assert "pareado" in text and "bloqueie a tela" in text
     assert all(d["token"] not in text for d in fleet.values())
     assert client.get("/api/activity?limit=abc", headers=admin).status_code == 400
+
+
+
+def test_close_requests_in_portuguese():
+    import asyncio
+    from jarvis_core.interpreter import Interpreter
+    from jarvis_protocol import actions_for_kind
+    devs = [{"id": "pc", "name": "PC", "kind": "windows", "aliases": ["computador", "pc"],
+             "capabilities": actions_for_kind("windows")},
+            {"id": "poco-f7", "name": "POCO F7", "kind": "android", "aliases": ["poco"], "capabilities": ["notify", "speak"]}]
+    run = lambda t, target=None: asyncio.run(Interpreter(None).interpret(t, devs, explicit_target=target))
+    for text in ("Fechar todas as páginas do computador", "feche todas as janelas", "fecha tudo",
+                 "fechar todos os programas abertos"):
+        r = run(text)
+        assert r.action == "close_all_windows" and r.target == "pc" and not r.error, text
+    r = run("feche o bloco de notas")
+    assert r.action == "close_app" and r.params == {"app": "bloco de notas"} and r.target == "pc"
+    assert run("feche a janela").action == "close_window"
+    r = run("Abrir explorador de arquivos")
+    assert r.action == "open_app" and r.params == {"app": "explorador de arquivos"}
+    r = run("Abrir explorador de arquivos", target="poco-f7")
+    assert r.error and "Automático" in r.error

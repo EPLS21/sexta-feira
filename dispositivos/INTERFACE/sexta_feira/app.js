@@ -93,6 +93,7 @@ const ICONS = {
 };
 const CAP_LABEL = {
   open_project: "projetos", open_app: "apps", search_files: "arquivos", open_file: "abrir arquivos", window: "janelas",
+  close_window: "fechar janela", close_app: "fechar apps", close_all_windows: "fechar tudo",
   lock_screen: "bloquear", shutdown_pc: "desligar", notify: "notificar", speak: "falar",
 };
 
@@ -112,12 +113,26 @@ function renderDevices() {
       <div class="icon">${ICONS[d.kind] || ICONS.android}</div>
       <div><h3>${esc(d.name)}</h3><div class="meta">${esc(devStatus(d))}</div></div>
       <div class="caps">${(d.capabilities || []).map((c) => `<span class="tag">${esc(CAP_LABEL[c] || c)}</span>`).join("")}</div>
+      ${MODE === "pc" && !d.online ? `<button class="btn remove" data-remove="${esc(d.id)}">Remover</button>` : ""}
     </article>`).join("");
   $("#deviceCards").innerHTML = cards + (MODE === "pc"
     ? `<button class="card add" data-goto-phone><div class="icon">${ICONS.android}</div><div><h3>Conectar celular</h3><div class="meta">Pelo QR Code</div></div></button>` : "");
   const add = $("[data-goto-phone]");
   if (add) add.addEventListener("click", () => show("phone"));
 }
+// Remover um aparelho offline: o primeiro toque pede confirmação, o segundo remove.
+$("#deviceCards").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-remove]");
+  if (!b) return;
+  if (b.dataset.armed !== "1") {
+    b.dataset.armed = "1"; b.textContent = "Toque de novo para remover"; b.classList.add("warn");
+    setTimeout(() => { if (b.isConnected) { b.dataset.armed = ""; b.textContent = "Remover"; b.classList.remove("warn"); } }, 4000);
+    return;
+  }
+  b.disabled = true;
+  try { await link.removeDevice(b.dataset.remove); toast("Aparelho removido.", "ok"); await link.refresh(); }
+  catch (err) { toast(err.message, "bad"); b.disabled = false; }
+});
 
 function renderTargets() {
   const opts = [["auto", "Automático"], ...(state.devices || []).map((d) => [d.id, d.name])];
