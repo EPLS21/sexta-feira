@@ -26,8 +26,10 @@ def _need_windows() -> None:
 _SPEAK_SCRIPT = (
     "Add-Type -AssemblyName System.Speech;"
     "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+    "if ($env:JARVIS_VOICE) { try { $s.SelectVoice($env:JARVIS_VOICE) } catch {} } else {"
     "try { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Male,"
-    "[System.Speech.Synthesis.VoiceAge]::Adult,0,[System.Globalization.CultureInfo]::GetCultureInfo('pt-BR')) } catch {};"
+    "[System.Speech.Synthesis.VoiceAge]::Adult,0,[System.Globalization.CultureInfo]::GetCultureInfo('pt-BR')) } catch {} };"
+    "$s.Rate = [int]$env:JARVIS_RATE;"
     "$s.Speak($env:JARVIS_TEXT)"
 )
 
@@ -194,10 +196,13 @@ class WindowsBackend:
         threading.Thread(target=ctypes.windll.user32.MessageBoxW, args=(0, text, title, 0x40), daemon=True).start()
         return "aviso aberto na tela do PC (sem confirmação de leitura)"
 
-    def speak(self, text: str) -> str:
+    def speak(self, text: str, voice: str = "", rate: int = 0) -> str:
+        """Mesma voz e velocidade escolhidas nos Ajustes (valem para o PC e o celular)."""
         _need_windows()
+        env = {**os.environ, "JARVIS_TEXT": text, "JARVIS_VOICE": voice[:80], "JARVIS_RATE": str(max(-10, min(10, rate)))}
         r = subprocess.run(["powershell", "-NoProfile", "-Command", _SPEAK_SCRIPT],
-                           env={**os.environ, "JARVIS_TEXT": text}, capture_output=True, timeout=60)
+                           env=env, capture_output=True, timeout=60,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if r.returncode != 0:
             raise BackendError("A síntese de voz do Windows falhou.")
         return "fala concluída"

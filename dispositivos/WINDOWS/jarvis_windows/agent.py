@@ -126,6 +126,7 @@ class DeviceAgent:
         }
         self.capabilities = sorted(a for a in self._handlers if "windows" in CATALOG[a].platforms)
         self._macs: list[str] | None = None
+        self.voice, self.rate = "", 0   # voz escolhida nos Ajustes (chega do Core)
 
     # ---------------------------------------------------------------- mensagens
     def hello(self) -> dict:
@@ -153,6 +154,10 @@ class DeviceAgent:
             self.halted = False
         elif kind == "welcome":
             self.halted = bool(msg.get("panic"))
+        elif kind == "settings":
+            v, r = msg.get("voice"), msg.get("rate")
+            self.voice = v[:80] if isinstance(v, str) else ""
+            self.rate = r if isinstance(r, int) and not isinstance(r, bool) and -5 <= r <= 5 else 0
         elif kind == "command":
             return self.handle_command(msg)
         return []
@@ -310,6 +315,8 @@ class DeviceAgent:
         return _cap(self.backend.notify("JARVIS", text)) + "."
 
     def _speak(self, text: str) -> str:
+        if self.voice or self.rate:
+            return _cap(self.backend.speak(text, voice=self.voice, rate=self.rate * 2)) + "."
         return _cap(self.backend.speak(text)) + "."
 
     # -------------------------------------------------------------- conexão real

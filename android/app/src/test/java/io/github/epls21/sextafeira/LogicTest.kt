@@ -83,3 +83,49 @@ class LogicTest {
         assertTrue(relay.verify(t, "n0nce0003", phone.sign(t, "n0nce0003")))
     }
 }
+
+class ClapTest {
+    private fun audio(events: List<Pair<Double, String>>, seconds: Double = 3.0): List<ByteArray> {
+        val rnd = java.util.Random(7)
+        val n = (16000 * seconds).toInt()
+        val buf = DoubleArray(n) { rnd.nextGaussian() * 150 }
+        for ((t, kind) in events) {
+            val start = (t * 16000).toInt()
+            when (kind) {
+                "palma" -> for (i in 0 until 640) if (start + i < n) buf[start + i] += rnd.nextGaussian() * 14000 * Math.exp(-i / 160.0)
+                "fala" -> for (i in 0 until 6400) if (start + i < n) buf[start + i] += minOf(1.0, i / 1600.0) * 9000 * Math.sin(2 * Math.PI * 180 * i / 16000)
+                "porta" -> for (i in 0 until 5600) if (start + i < n) buf[start + i] += rnd.nextGaussian() * 15000 * Math.exp(-i / 2400.0)
+            }
+        }
+        val pcm = ByteArray(n * 2)
+        for (i in 0 until n) {
+            val v = buf[i].toInt().coerceIn(-32768, 32767)
+            pcm[2 * i] = (v and 0xFF).toByte(); pcm[2 * i + 1] = ((v shr 8) and 0xFF).toByte()
+        }
+        return pcm.toList().chunked(4000).map { it.toByteArray() }
+    }
+
+    private fun count(events: List<Pair<Double, String>>): Int {
+        val d = ClapDetector()
+        return audio(events).count { d.feed(it) }
+    }
+
+    @Test fun twoClapsWake() {
+        assertEquals(1, count(listOf(0.5 to "palma", 0.9 to "palma")))
+        assertEquals(1, count(listOf(0.5 to "palma", 1.2 to "palma")))
+    }
+
+    @Test fun notTwoClaps() {
+        assertEquals(0, count(listOf(0.5 to "palma")))
+        assertEquals(0, count(listOf(0.5 to "palma", 2.2 to "palma")))
+        assertEquals(0, count(listOf(0.3 to "fala", 0.9 to "fala", 1.5 to "fala")))
+        assertEquals(0, count(listOf(0.5 to "porta", 1.0 to "porta")))
+        assertEquals(0, count(listOf(0.3 to "palma", 0.6 to "palma", 0.9 to "palma", 1.2 to "palma", 1.5 to "palma")))
+    }
+
+    @Test fun wakeWordDetection() {
+        assertTrue(hasWakeWord("sexta feira abra o bloco de notas"))
+        assertFalse(hasWakeWord("na sexta a gente vai na feira"))
+        assertEquals(1.0, cosine(listOf(1.0, 2.0), listOf(2.0, 4.0)), 1e-9)
+    }
+}

@@ -154,7 +154,7 @@ def test_pc_voice_end_to_end_through_a_real_core(settings):
         port = s.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
     made = []
-    bridge = VoiceBridge(CoreClient(base, TOKEN), lambda cb: made.append(FakeListener(cb)) or made[-1])
+    bridge = VoiceBridge(CoreClient(base, TOKEN), lambda cb, verifier=None: made.append(FakeListener(cb)) or made[-1])
     core = desktop.CoreThread(create_app(settings, voice_control=bridge.set), "127.0.0.1", port)
     core.start()
     try:
@@ -172,7 +172,7 @@ def test_pc_voice_end_to_end_through_a_real_core(settings):
 
 
 def test_voice_bridge_reports_missing_voice_package():
-    def broken(cb):
+    def broken(cb, verifier=None):
         raise VoiceError("O pacote de voz não está instalado. Rode instalar_voz.bat.")
     bridge = VoiceBridge(CoreClient("http://127.0.0.1:9", TOKEN, timeout=0.5), broken)
     r = bridge.set(True)

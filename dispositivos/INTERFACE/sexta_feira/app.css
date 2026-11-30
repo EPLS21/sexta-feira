@@ -296,3 +296,11 @@ output { font-size: 15px; }
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 .app.reduced *, .app.reduced *::before, .app.reduced *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+
+/* ajustes de voz */
+.settings select { background: var(--ink); color: inherit; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font: inherit; min-width: 0; flex: 1 1 200px; }
+.range { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.range > span { color: var(--muted); font-size: 12.5px; }
+.range input[type="range"] { accent-color: var(--amber); width: 100%; }
+.range output { min-width: 2ch; text-align: right; color: var(--muted); }
+#ownerBox, #voiceBox { gap: 10px; }

@@ -33,7 +33,11 @@ sealed class Heard {
  * não. Depois de "Sexta-Feira" sem pedido, a próxima frase em até [armedMs] é o pedido.
  */
 class WakeGate(private val armedMs: Long = 8000, private val clock: () -> Long = System::currentTimeMillis) {
-    private var armedUntil = 0L
+    @Volatile private var armedUntil = 0L
+
+    /** Duas palmas: a próxima frase é o pedido, sem precisar dizer "Sexta-Feira". */
+    fun armNow() { armedUntil = clock() + armedMs }
+    fun disarm() { armedUntil = 0 }
 
     fun hear(raw: String): Heard {
         // palavras originais (com acento) e a versão sem acento, alinhadas uma a uma
@@ -150,3 +154,87 @@ class RelayAuth(private val keyHex: String, private val clock: () -> Long = { Sy
 
 /** Frases que a Sexta-Feira fala no celular. Sem «» para a voz não ler os símbolos. */
 fun forSpeech(text: String): String = text.replace(Regex("[«»“”]"), "").trim()
+
+/**
+ * Duas palmas seguidas acordam a Sexta-Feira (mesma regra do PC, ver voice.py ClapDetector).
+ * Palma = estalo que sobe de repente bem acima do ruído e some em menos de ~90 ms; a 2ª entre 0,15 e
+ * 0,9 s depois da 1ª; uma 3ª logo em seguida (aplauso) anula. Áudio: PCM 16 bits, 16 kHz, mono.
+ */
+class ClapDetector(private val minLevel: Double = 1800.0, private val ratio: Double = 7.0) {
+    private var floor = 300.0
+    private var prev = 0.0
+    private var t = 0
+    private var peakAt = -1
+    private var peak = 0.0
+    private val claps = ArrayList<Int>()
+    private var cooldownUntil = 0
+    private var pendingAt = -1
+
+    fun feed(pcm: ByteArray, length: Int = pcm.size): Boolean {
+        var fired = false
+        var i = 0
+        while (i + WIN * 2 <= length) {
+            var sum = 0.0
+            for (k in 0 until WIN) {
+                val lo = pcm[i + 2 * k].toInt() and 0xFF
+                val hi = pcm[i + 2 * k + 1].toInt()
+                val x = (hi shl 8) or lo
+                sum += x.toDouble() * x
+            }
+            if (window(kotlin.math.sqrt(sum / WIN))) fired = true
+            i += WIN * 2
+        }
+        return fired
+    }
+
+    private fun window(rms: Double): Boolean {
+        t++
+        if (peakAt >= 0) {
+            if (rms > peak) peak = rms
+            else if (rms < peak * 0.3) {
+                if (t - peakAt <= 9) clap()
+                peakAt = -1
+            } else if (t - peakAt > 9) peakAt = -1
+        } else if (rms > maxOf(minLevel, floor * ratio) && prev < rms * 0.35) {
+            peakAt = t; peak = rms
+        }
+        if (peakAt < 0 && rms < floor * 3) floor = 0.97 * floor + 0.03 * maxOf(rms, 50.0)
+        prev = rms
+        if (pendingAt >= 0 && t - pendingAt >= 35) {
+            pendingAt = -1
+            cooldownUntil = t + 150
+            return true
+        }
+        return false
+    }
+
+    private fun clap() {
+        if (t < cooldownUntil) return
+        if (pendingAt >= 0) { pendingAt = -1; claps.clear(); cooldownUntil = t + 150; return }
+        claps.removeAll { t - it > 90 }
+        claps.add(t)
+        if (claps.size >= 2 && (claps[claps.size - 1] - claps[claps.size - 2]) in 15..90) {
+            pendingAt = t
+            claps.clear()
+        }
+    }
+
+    companion object { const val WIN = 160 }
+}
+
+fun cosine(a: List<Double>, b: List<Double>): Double {
+    var dot = 0.0; var na = 0.0; var nb = 0.0
+    for (i in 0 until minOf(a.size, b.size)) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i] }
+    return if (na > 0 && nb > 0) dot / (kotlin.math.sqrt(na) * kotlin.math.sqrt(nb)) else 0.0
+}
+
+/** Frases para gravar a voz do dono (iguais às do PC). */
+val ENROLL_PHRASES = listOf(
+    "Sexta-Feira, abra o bloco de notas", "Sexta-Feira, que horas são", "Sexta-Feira, abra a calculadora",
+    "Sexta-Feira, feche todas as janelas", "Sexta-Feira, abra o explorador de arquivos",
+)
+
+fun hasWakeWord(text: String): Boolean {
+    val w = fold(text).split(' ')
+    return "sextafeira" in w || w.zipWithNext().any { it in WakeGate.PAIRS }
+}

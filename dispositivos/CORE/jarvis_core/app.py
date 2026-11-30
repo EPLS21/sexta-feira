@@ -15,7 +15,7 @@ from starlette.applications import Starlette
 from starlette.datastructures import MutableHeaders
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -31,6 +31,7 @@ from .db import Database
 from .hub import Hub
 from .interpreter import Interpreter
 from .remote import Remote
+from .tts import TtsError, WindowsTts
 
 MAX_BODY = 16_384
 MAX_WS_MESSAGE = 65_536
@@ -40,7 +41,7 @@ mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("image/svg+xml", ".svg")
 
-CSP = ("default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self'; "
+CSP = ("default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; media-src 'self' blob:; style-src 'self'; "
        "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 
 
@@ -87,15 +88,19 @@ def _setup_logging(settings: Settings) -> None:
 
 def create_app(settings: Settings, clock: Callable[[], float] = time.time,
                ai_client: OpenJarvisClient | None = None, remote: Remote | None = None,
-               voice_control: Callable[[bool], dict] | None = None) -> Starlette:
+               voice_control: Callable[[bool], dict] | None = None,
+               voice_enroll: Callable[[], dict] | None = None, tts: WindowsTts | None = None) -> Starlette:
     remote = remote or Remote(settings.port, settings.public_url)
+    tts = tts if tts is not None else WindowsTts()
     if ai_client is None and settings.ai_enabled:
         ai_client = OpenJarvisClient(settings.ai_url, settings.ai_model, settings.ai_key, settings.ai_timeout)
     _setup_logging(settings)
     db = Database(settings.db_path)
     hub = Hub(clock)
     center = DeviceCenter(settings, db, hub, Interpreter(ai_client), clock)
+    center.tts_available = tts.available
     pair_failures: dict[str, list[float]] = {}
+    tts_calls: dict[str, list[float]] = {}
 
     # ------------------------------------------------------------------ helpers
     def require_admin(request: Request) -> None:
@@ -255,6 +260,70 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.time,
         except ValueError as exc:
             raise ApiError(400, str(exc))
 
+    # ---------------------------------------- ajustes compartilhados e voz (painel do PC ou celular)
+    def require_any(request: Request) -> tuple[str, str, dict | None]:
+        """Chave do painel OU token de um aparelho. Devolve (chave da voz, nome, aparelho)."""
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        token = token.strip()
+        if scheme.lower() == "bearer" and tokens_equal(token, settings.admin_token):
+            return "pc", "PC", None
+        dev = center.authenticate(token) if scheme.lower() == "bearer" else None
+        if dev is None:
+            raise ApiError(401, "Token ausente ou inválido.", {"WWW-Authenticate": "Bearer"})
+        return dev["id"], dev["name"], dev
+
+    async def settings_get(request: Request):
+        key, _, _ = require_any(request)
+        return JSONResponse({**center.public_prefs(), "check": center.voice_check(key)})
+
+    async def settings_set(request: Request):
+        _, name, _ = require_any(request)
+        body = await read_json(request)
+        try:
+            result = center.update_prefs(body, by=name)
+        except ValueError as exc:
+            raise ApiError(400, str(exc))
+        await center.prefs_changed()
+        return JSONResponse(result)
+
+    async def voiceprint(request: Request):
+        key, name, _ = require_any(request)
+        if request.method == "DELETE":
+            result = center.clear_voiceprints()
+        else:
+            body = await read_json(request)
+            try:
+                result = center.set_voiceprint(key, name, body.get("vectors"))
+            except ValueError as exc:
+                raise ApiError(400, str(exc))
+        await center.prefs_changed()
+        return JSONResponse(result)
+
+    async def speak_audio(request: Request):
+        """WAV com a voz escolhida no PC: o celular toca exatamente a mesma voz."""
+        key, _, _ = require_any(request)
+        now = clock()
+        recent = [t for t in tts_calls.get(key, []) if now - t < 60]
+        if len(recent) >= 40:
+            raise ApiError(429, "Muitas falas seguidas. Aguarde um pouco.")
+        tts_calls[key] = recent + [now]
+        body = await read_json(request)
+        p = center.prefs()
+        voice = body.get("voice", p["voice"]) if isinstance(body.get("voice", ""), str) else p["voice"]
+        rate = body.get("rate", p["rate"])
+        rate = rate if isinstance(rate, int) and not isinstance(rate, bool) and -5 <= rate <= 5 else p["rate"]
+        try:
+            audio = await asyncio.to_thread(tts.synth, str(body.get("text", ""))[:400], voice, rate * 2)
+        except TtsError as exc:
+            raise ApiError(503, str(exc))
+        return Response(audio, media_type="audio/wav")
+
+    async def voice_enroll_route(request: Request):
+        require_admin(request)
+        if voice_enroll is None:
+            raise ApiError(501, "A gravação da voz no PC só funciona no programa Sexta-Feira.")
+        return JSONResponse(await asyncio.to_thread(voice_enroll))
+
     async def delete_device(request: Request):
         require_admin(request)
         if not await center.revoke_device(request.path_params["device_id"]):
@@ -352,6 +421,14 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.time,
     @contextlib.asynccontextmanager
     async def lifespan(app: Starlette):
         task = asyncio.create_task(maintenance())
+        if tts.available:
+            async def load_voices():
+                try:
+                    center.voices = await asyncio.to_thread(tts.voices)
+                    await center.broadcast()
+                except TtsError as exc:
+                    logging.getLogger("jarvis").warning("Vozes do PC indisponíveis: %s", exc)
+            asyncio.create_task(load_voices())
         try:
             yield
         finally:
@@ -373,6 +450,11 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.time,
         Route("/api/voice/event", voice_event, methods=["POST"]),
         Route("/api/voice/mic", voice_mic, methods=["POST"]),
         Route("/api/devices/{device_id}", delete_device, methods=["DELETE"]),
+        Route("/api/settings", settings_get),
+        Route("/api/settings", settings_set, methods=["POST"]),
+        Route("/api/settings/voiceprint", voiceprint, methods=["POST", "DELETE"]),
+        Route("/api/tts", speak_audio, methods=["POST"]),
+        Route("/api/voice/enroll", voice_enroll_route, methods=["POST"]),
         Route("/api/device/request", device_request, methods=["POST"]),
         Route("/api/device/commands/{cid}", device_command),
         Route("/api/device/wake", device_wake),

@@ -98,6 +98,19 @@
     <section class="page" data-page="settings">
       <div class="panel settings">
         <label class="field"><span>Como devo te chamar?</span><input id="nameInput" maxlength="30" placeholder="senhor"></label>
+        <div class="field" id="voiceBox"><span>Voz da Sexta-Feira</span>
+          <div class="row"><select id="voiceSelect" aria-label="Voz"></select><button class="btn" id="voiceTest" type="button">Ouvir</button></div>
+          <label class="range"><span>Velocidade</span><input type="range" id="rateInput" min="-5" max="5" step="1"><output id="rateOut">0</output></label>
+          <p class="muted" id="voiceNote"></p></div>
+        <div class="field" id="ownerBox"><span>Só a minha voz</span>
+          <label class="switch"><input type="checkbox" id="ownerInput"><span>Ignorar outras pessoas que disserem “Sexta-Feira”</span></label>
+          <label class="range"><span>Rigor</span><select id="strictInput" aria-label="Rigor">
+            <option value="baixo">Baixo — quase nunca te ignora</option><option value="medio">Médio</option>
+            <option value="alto">Alto — ignora mais vozes parecidas</option></select></label>
+          <div class="row"><button class="btn" id="enrollBtn" type="button">Gravar minha voz</button>
+            <button class="btn danger" id="forgetVoiceBtn" type="button">Apagar gravação</button></div>
+          <p class="muted" id="ownerNote" aria-live="polite"></p></div>
+        <p class="muted">Estes ajustes valem para o PC e os celulares: mudou aqui, muda lá. Dica: bata <b>duas palmas</b> para chamar a Sexta-Feira (com o microfone do PC ligado).</p>
         <label class="switch"><input type="checkbox" id="motionInput"><span>Animações reduzidas</span></label>
         <div class="field"><span>Desempenho da animação</span><output id="fpsOut">medindo…</output></div>
         <div class="field phone-only"><span>Este celular</span>

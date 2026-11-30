@@ -19,8 +19,8 @@ android {
         applicationId = "io.github.epls21.sextafeira"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.1.0"
+        versionCode = 4
+        versionName = "2.2.0"
         // POCO F7 e S20 FE são ARM 64 bits; 32 bits fica para celulares antigos. Deixa o APK bem menor.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

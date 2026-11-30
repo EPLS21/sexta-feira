@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## 2.2.0 — Só a sua voz, duas palmas e a mesma voz em todo lugar
+
+- **Só a minha voz**: grave sua voz uma vez (5 frases com "Sexta-Feira") e ela ignora outras pessoas. Rigor ajustável.
+- **Duas palmas** acordam a Sexta-Feira, como no filme ("Às suas ordens, senhor."), no PC e no celular.
+- **Mesma voz no PC e no celular**: o PC gera a fala com a voz do Windows escolhida e o celular toca o mesmo áudio.
+- **Ajustes sincronizados**: nome, voz, velocidade e "só a minha voz" mudam em todos os aparelhos.
+- O PC agora responde falando aos pedidos de voz.
+- Correção: o modelo de voz em português (0.3) não era encontrado depois de baixado no PC.
+
 ## 2.1.0 — Assistente no celular
 
 - O celular **responde falando** quando você fala com ele.

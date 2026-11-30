@@ -10,7 +10,9 @@ O microfone só abre quando o usuário liga o botão. A voz NUNCA confirma açõ
 """
 from __future__ import annotations
 
+import array
 import json
+import math
 import re
 import shutil
 import sys
@@ -31,6 +33,8 @@ from jarvis_protocol import fold  # noqa: E402
 MODEL_NAME = "vosk-model-small-pt-0.3"
 MODEL_URLS = (f"https://alphacephei.com/vosk/models/{MODEL_NAME}.zip",
               f"https://huggingface.co/rhasspy/vosk-models/resolve/main/pt/{MODEL_NAME}.zip")
+SPK_NAME = "vosk-model-spk-0.4"
+SPK_URLS = (f"https://alphacephei.com/vosk/models/{SPK_NAME}.zip",)
 SAMPLE_RATE = 16000
 # "Sexta-Feira" chega do reconhecedor como "sexta feira", "sexta-feira" ou "sextafeira"; "sexta" sozinha não ativa.
 WAKE_WORDS = {"sextafeira", "jarvis", "jarvi", "jarves", "jarbis", "jarviz", "djarvis", "gervis", "jarvs"}
@@ -89,14 +93,128 @@ class WakeGate:
         return GateResult("command", " ".join(tok for tok, _ in rest).strip(" ,.;:!?"))
 
 
-class VoiceListener:
-    """Lê áudio, reconhece e entrega eventos: partial, heard, command, armed, cancelled, error, stopped."""
+class ClapDetector:
+    """Duas palmas seguidas (como no filme) acordam a Sexta-Feira.
 
-    def __init__(self, source_factory, recognizer, on_event, gate: WakeGate | None = None, clock=time.monotonic):
+    Palma = estalo curto: sobe de repente bem acima do ruído do ambiente e some em menos de ~90 ms.
+    Fala, música e porta batendo têm subida mais lenta ou som mais longo. Duas palmas valem se a
+    segunda vier entre 0,15 s e 0,9 s depois da primeira; uma terceira logo em seguida anula (aplauso).
+    """
+
+    WIN = 160                 # 10 ms a 16 kHz
+
+    def __init__(self, rate: int = SAMPLE_RATE, min_level: float = 1800.0, ratio: float = 7.0):
+        self.min_level, self.ratio = min_level, ratio
+        self.floor = 300.0
+        self.prev = 0.0
+        self.t = 0                # tempo em janelas de 10 ms
+        self.peak_at, self.peak = None, 0.0
+        self.claps: list[int] = []
+        self.cooldown_until = 0
+        self.pending_at: int | None = None
+
+    def feed(self, pcm: bytes) -> bool:
+        samples = array.array("h")
+        samples.frombytes(pcm[: len(pcm) - len(pcm) % 2])
+        fired = False
+        for i in range(0, len(samples) - self.WIN + 1, self.WIN):
+            win = samples[i:i + self.WIN]
+            rms = math.sqrt(sum(x * x for x in win) / self.WIN)
+            fired = self._window(rms) or fired
+        return fired
+
+    def _window(self, rms: float) -> bool:
+        self.t += 1
+        fired = False
+        if self.peak_at is not None:
+            # acompanhando um possível estalo: precisa cair rápido
+            if rms > self.peak:
+                self.peak = rms
+            elif rms < self.peak * 0.3:
+                if self.t - self.peak_at <= 9:
+                    fired = self._clap()
+                self.peak_at = None
+            elif self.t - self.peak_at > 9:
+                self.peak_at = None   # som longo (fala, música): não é palma
+        elif rms > max(self.min_level, self.floor * self.ratio) and self.prev < rms * 0.35:
+            self.peak_at, self.peak = self.t, rms
+        if self.peak_at is None and rms < self.floor * 3:
+            self.floor = 0.97 * self.floor + 0.03 * max(rms, 50.0)
+        self.prev = rms
+        return self._tick() or fired
+
+    def _clap(self) -> bool:
+        if self.t < self.cooldown_until:
+            return False
+        if self.pending_at is not None:
+            # 3ª palma logo depois: é aplauso ou batida, não o sinal
+            self.pending_at, self.claps = None, []
+            self.cooldown_until = self.t + 150
+            return False
+        self.claps = [c for c in self.claps if self.t - c <= 90] + [self.t]
+        if len(self.claps) >= 2 and 15 <= self.claps[-1] - self.claps[-2] <= 90:
+            self.pending_at = self.t     # confirma depois de ~0,35 s sem outra palma
+            self.claps = []
+        return False
+
+    def _tick(self) -> bool:
+        if self.pending_at is not None and self.t - self.pending_at >= 35:
+            self.pending_at = None
+            self.cooldown_until = self.t + 150
+            return True
+        return False
+
+
+def cosine(a, b) -> float:
+    na = sum(x * x for x in a) ** 0.5
+    nb = sum(y * y for y in b) ** 0.5
+    return sum(x * y for x, y in zip(a, b)) / (na * nb) if na and nb else 0.0
+
+
+class Enrollment:
+    """Grava a voz do dono: guarda o vetor de locutor das próximas frases com "Sexta-Feira"."""
+
+    PHRASES = ("Sexta-Feira, abra o bloco de notas", "Sexta-Feira, que horas são",
+               "Sexta-Feira, abra a calculadora", "Sexta-Feira, feche todas as janelas",
+               "Sexta-Feira, abra o explorador de arquivos")
+
+    def __init__(self, on_done, total: int = 5):
+        self.on_done, self.total, self.vectors = on_done, total, []
+
+    @property
+    def prompt(self) -> str:
+        return self.PHRASES[len(self.vectors) % len(self.PHRASES)]
+
+    def offer(self, text: str, spk) -> bool:
+        """True quando terminou."""
+        words = [re.sub(r"[^a-z0-9]", "", fold(t)) for t in text.split()]
+        has_wake = "sextafeira" in words or any((a, b) in WAKE_PAIRS for a, b in zip(words, words[1:]))
+        if not has_wake or not spk:
+            return False
+        self.vectors.append(list(spk))
+        if len(self.vectors) >= self.total:
+            self.on_done(self.vectors)
+            return True
+        return False
+
+
+class VoiceListener:
+    """Lê áudio, reconhece e entrega eventos: partial, heard, command, armed, cancelled, error, stopped,
+    not_owner (voz de outra pessoa) e enroll (progresso da gravação da voz do dono)."""
+
+    def __init__(self, source_factory, recognizer, on_event, gate: WakeGate | None = None, clock=time.monotonic,
+                 verifier=None):
         self.source_factory, self.recognizer, self.on_event = source_factory, recognizer, on_event
         self.gate, self.clock = gate or WakeGate(), clock
+        self.verifier = verifier          # verifier(vetor_do_locutor | None) -> bool
+        self.enrollment: Enrollment | None = None
+        self.claps = ClapDetector()
+        self.muted_until = 0.0            # enquanto a própria Sexta-Feira fala, não escuta
         self._stop = threading.Event()
         self.thread = threading.Thread(target=self._run, name="jarvis-voice", daemon=True)
+
+    def mute(self, seconds: float) -> None:
+        self.muted_until = max(self.muted_until, self.clock() + seconds)
 
     def start(self) -> None:
         self.thread.start()
@@ -112,13 +230,18 @@ class VoiceListener:
                     data = source.read()
                     if not data:
                         continue
+                    if self.clock() < self.muted_until:
+                        continue
+                    if self.enrollment is None and self.claps.feed(data):
+                        self.gate.arm(self.clock())
+                        self.on_event("clap", "")
+                        continue
                     if self.recognizer.AcceptWaveform(data):
-                        text = (json.loads(self.recognizer.Result()).get("text") or "").strip()
+                        result = json.loads(self.recognizer.Result())
+                        text = (result.get("text") or "").strip()
                         if text:
                             self.on_event("heard", text)
-                            res = self.gate.feed(text, self.clock())
-                            if res:
-                                self.on_event(res.kind, res.command)
+                            self._handle(text, result.get("spk"))
                     else:
                         partial = (json.loads(self.recognizer.PartialResult()).get("partial") or "").strip()
                         if partial:
@@ -129,6 +252,29 @@ class VoiceListener:
             self.on_event("error", f"O microfone não pôde ser usado: {exc}")
         finally:
             self.on_event("stopped", "")
+
+
+    def start_enrollment(self, on_done) -> str:
+        self.enrollment = Enrollment(on_done)
+        return self.enrollment.prompt
+
+    def _handle(self, text: str, spk) -> None:
+        enr = self.enrollment
+        if enr is not None:
+            if enr.offer(text, spk):
+                self.enrollment = None
+                self.on_event("enroll", "done")
+            else:
+                self.on_event("enroll", f"{len(enr.vectors)}/{enr.total}|{enr.prompt}")
+            return
+        res = self.gate.feed(text, self.clock())
+        if not res:
+            return
+        if self.verifier is not None and not self.verifier(spk):
+            self.gate._armed_until = 0.0
+            self.on_event("not_owner", text)   # outra pessoa disse "Sexta-Feira": ignorado
+            return
+        self.on_event(res.kind, res.command)
 
 
 class SoundDeviceSource:
@@ -155,18 +301,32 @@ class SoundDeviceSource:
         return bytes(data)
 
 
-def find_model(base: Path) -> Path | None:
-    """A pasta do modelo é a que contém «am» e «conf» (o zip extrai uma subpasta)."""
+def _is_model(d: Path) -> bool:
+    # o modelo pequeno em português (0.3) vem "achatado" (final.mdl na raiz); os maiores usam am/ e conf/
+    return (d / "final.mdl").is_file() or ((d / "am").is_dir() and (d / "conf").is_dir())
+
+
+def _is_spk(d: Path) -> bool:
+    return (d / "final.ext.raw").is_file() and (d / "mean.vec").is_file()
+
+
+def find_model(base: Path, check=_is_model) -> Path | None:
+    """A pasta do modelo (o zip extrai uma subpasta)."""
     base = Path(base)
     for candidate in [base, *sorted(p for p in base.glob("*") if p.is_dir())]:
-        if (candidate / "am").is_dir() and (candidate / "conf").is_dir():
+        if check(candidate):
             return candidate
     return None
 
 
-def ensure_model(base: Path, urls=MODEL_URLS, opener=urllib.request.urlopen, progress=print) -> Path:
+def find_spk_model(base: Path) -> Path | None:
+    return find_model(Path(base).parent / "spk", _is_spk)
+
+
+def ensure_model(base: Path, urls=MODEL_URLS, opener=urllib.request.urlopen, progress=print,
+                 check=_is_model) -> Path:
     base = Path(base)
-    found = find_model(base)
+    found = find_model(base, check)
     if found:
         return found
     base.mkdir(parents=True, exist_ok=True)
@@ -183,7 +343,7 @@ def ensure_model(base: Path, urls=MODEL_URLS, opener=urllib.request.urlopen, pro
                         raise VoiceError("O arquivo do modelo tem caminhos inválidos.")
                 z.extractall(base)
             archive.unlink(missing_ok=True)
-            found = find_model(base)
+            found = find_model(base, check)
             if found:
                 return found
             last = "O arquivo baixado não parece um modelo de voz."
@@ -193,7 +353,12 @@ def ensure_model(base: Path, urls=MODEL_URLS, opener=urllib.request.urlopen, pro
     raise VoiceError(f"Não consegui baixar o modelo de voz ({last}). Verifique a internet e tente de novo.")
 
 
-def build_listener(model_base: Path, on_event, device=None) -> VoiceListener:
+def ensure_spk_model(model_base: Path, **kw) -> Path:
+    """Modelo de reconhecimento de locutor (~13 MB), para só a voz do dono ativar a Sexta-Feira."""
+    return ensure_model(Path(model_base).parent / "spk", SPK_URLS, check=_is_spk, **kw)
+
+
+def build_listener(model_base: Path, on_event, device=None, verifier=None) -> VoiceListener:
     """Monta o ouvinte real (Vosk + microfone). Erros viram VoiceError com instrução."""
     model_dir = find_model(model_base)
     if model_dir is None:
@@ -203,14 +368,25 @@ def build_listener(model_base: Path, on_event, device=None) -> VoiceListener:
     except ImportError:
         raise VoiceError("O pacote de voz não está instalado. Rode instalar_voz.bat.") from None
     vosk.SetLogLevel(-1)
-    recognizer = vosk.KaldiRecognizer(vosk.Model(str(model_dir)), SAMPLE_RATE)
-    return VoiceListener(lambda: SoundDeviceSource(device), recognizer, on_event)
+    spk_dir = find_spk_model(model_base)
+    if spk_dir is None:
+        try:
+            spk_dir = ensure_spk_model(model_base, progress=lambda m: None)
+        except VoiceError:
+            spk_dir = None  # sem o modelo de locutor a voz funciona, só não distingue quem fala
+    model = vosk.Model(str(model_dir))
+    if spk_dir is not None:
+        recognizer = vosk.KaldiRecognizer(model, SAMPLE_RATE, vosk.SpkModel(str(spk_dir)))
+    else:
+        recognizer = vosk.KaldiRecognizer(model, SAMPLE_RATE)
+    return VoiceListener(lambda: SoundDeviceSource(device), recognizer, on_event, verifier=verifier)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["download"]:
         try:
             print("Modelo pronto em:", ensure_model(ROOT / "VOICE" / "model"))
+            print("Reconhecimento da sua voz pronto em:", ensure_spk_model(ROOT / "VOICE" / "model"))
         except VoiceError as exc:
             print(exc)
             sys.exit(1)

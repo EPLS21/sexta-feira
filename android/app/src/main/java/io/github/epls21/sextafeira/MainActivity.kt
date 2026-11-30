@@ -51,6 +51,7 @@ class MainActivity : Activity() {
     private val pendingSpeech = mutableListOf<Pair<String, String>>()
     private var listenAfterPermission = false
     private var wakeAfterPermission = false
+    private var enrollAfterPermission = false
     private val store by lazy { Store(this) }
 
     private val prefs by lazy { getSharedPreferences("sexta", MODE_PRIVATE) }
@@ -220,6 +221,14 @@ class MainActivity : Activity() {
 
         @JavascriptInterface fun retry() = main.post { openHome() }
 
+        /** Grava a voz do dono (5 frases com "Sexta-Feira"). */
+        @JavascriptInterface fun enrollVoice() = main.post {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                enrollAfterPermission = true
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_WAKE)
+            } else VoiceService.enroll(this@MainActivity)
+        }
+
         @JavascriptInterface fun askNotifications() = main.post {
             if (Build.VERSION.SDK_INT >= 33 && !notificationsAllowed()) {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
@@ -343,6 +352,8 @@ class MainActivity : Activity() {
         }
         if (requestCode == REQ_NOTIFY) emit("notify-permission", "ok" to granted)
         if (requestCode == REQ_WAKE) {
+            if (granted && enrollAfterPermission) VoiceService.enroll(this)
+            enrollAfterPermission = false
             if (granted && wakeAfterPermission) setWake(true)
             else if (!granted) emitAssistant("Sem permissão do microfone, não consigo ouvir “Sexta-Feira”.")
             wakeAfterPermission = false
@@ -369,7 +380,7 @@ class MainActivity : Activity() {
         store.wakeWord = true
         askBatteryExemption()
         VoiceService.start(this)
-        emitAssistant(if (VoiceModel.ready(this)) "Ouvindo “Sexta-Feira”." else
+        emitAssistant(if (SpeechModel.ready(this)) "Ouvindo “Sexta-Feira”." else
             "Baixando a voz offline (~31 MB, só na primeira vez)…")
     }
 
@@ -424,13 +435,17 @@ class MainActivity : Activity() {
         private const val REQ_MIC = 1
         private const val REQ_NOTIFY = 2
         private const val REQ_WAKE = 3
-        const val VERSION = "2.1.0"
+        const val VERSION = "2.2.0"
 
         @Volatile private var current: WeakReference<MainActivity>? = null
 
         /** Os serviços avisam a página (se o app estiver aberto). */
         fun assistantChanged(ctx: android.content.Context, text: String) {
             current?.get()?.emitAssistant(text)
+        }
+
+        fun enrollChanged(ctx: android.content.Context, text: String) {
+            current?.get()?.emit("enroll", "text" to text)
         }
     }
 }

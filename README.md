@@ -19,6 +19,7 @@ fale com ela pelo celular, de casa ou de fora de casa, e veja seus aparelhos ao 
 | 🏝️ **Ilha dinâmica** | Pílula no topo da tela com o que ela ouviu, resultados e confirmações |
 | ✨ **Interface nova** | Animações fluidas que acompanham monitores de 90/120/144 Hz |
 | 🔐 **Seguro** | Cada comando é assinado; desligar o PC sempre pede o seu clique |
+| 👏 **Novo na 2.2** | Duas palmas acordam a Sexta-Feira, só a **sua** voz ativa, mesma voz no PC e no celular, ajustes sincronizados |
 | 🗣️ **Novo na 2.1** | Diga "Sexta-Feira" para o celular a qualquer hora, ouça a resposta falada e **ligue o PC à distância** — [guia](dispositivos/DOCUMENTATION/LIGAR_O_PC.md) |
 
 ### Instalar a 2.0 em 3 passos
