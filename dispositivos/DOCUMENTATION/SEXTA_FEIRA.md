@@ -28,8 +28,8 @@ Fechar a janela principal encerra tudo (núcleo, agente, voz e a ilha).
 
 ## Celular (POCO F7 e S20 FE)
 
-**Jeito mais fácil: o app Android.** Baixe o APK em
-[Releases](https://github.com/EPLS21/sexta-feira/releases/latest/download/sexta-feira.apk), instale
+**Jeito mais fácil: o app Android.** Baixe o
+[APK](https://github.com/EPLS21/sexta-feira/raw/main/apk/sexta-feira.apk), instale
 (o Android pede para permitir "instalar apps desta fonte"), abra e toque em **Ler QR Code do PC**.
 No app, o microfone, a fala e as notificações usam o próprio Android. Os passos abaixo valem também
 para quem preferir usar pelo navegador.
