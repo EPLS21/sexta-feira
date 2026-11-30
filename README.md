@@ -13,7 +13,7 @@ fale com ela pelo celular, de casa ou de fora de casa, e veja seus aparelhos ao 
 
 | | |
 |---|---|
-| 📱 **App Android** | [**Baixar o APK**](https://github.com/EPLS21/sexta-feira/releases/latest/download/sexta-feira.apk) · Android 8 ou mais novo |
+| 📱 **App Android** | [**Baixar o APK**](https://github.com/EPLS21/sexta-feira/raw/main/apk/sexta-feira.apk) · Android 8 ou mais novo |
 | 🔗 **Conexão por QR Code** | O PC mostra o código, o celular lê, e conecta. Fora de casa, pelo Tailscale (grátis) |
 | 🎙️ **Voz** | "Sexta-Feira, abra o bloco de notas no computador" — no PC ou no celular |
 | 🏝️ **Ilha dinâmica** | Pílula no topo da tela com o que ela ouviu, resultados e confirmações |
@@ -23,7 +23,7 @@ fale com ela pelo celular, de casa ou de fora de casa, e veja seus aparelhos ao 
 ### Instalar a 2.0 em 3 passos
 1. **No PC**: baixe este repositório (botão verde **Code → Download ZIP**), extraia e dê dois cliques em **`instalar-dispositivos.bat`**. Ele cria o atalho **Sexta-Feira** na Área de Trabalho.
 2. **Tailscale**: instale no PC e no celular ([tailscale.com/download](https://tailscale.com/download)) com a mesma conta. Na Sexta-Feira do PC: **Celular → Ativar acesso remoto**.
-3. **No celular**: instale o [**APK**](https://github.com/EPLS21/sexta-feira/releases/latest/download/sexta-feira.apk), abra e toque em **Ler QR Code do PC**.
+3. **No celular**: instale o [**APK**](https://github.com/EPLS21/sexta-feira/raw/main/apk/sexta-feira.apk), abra e toque em **Ler QR Code do PC**.
 
 Guia completo: [`dispositivos/DOCUMENTATION/SEXTA_FEIRA.md`](dispositivos/DOCUMENTATION/SEXTA_FEIRA.md) · O que mudou: [`CHANGELOG.md`](CHANGELOG.md)
 
