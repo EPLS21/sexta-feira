@@ -1,0 +1,28 @@
+# Núcleo da Sexta-Feira: copie para CONFIG\jarvis.toml (o install.bat faz isso se o arquivo não existir).
+# Tudo é opcional: os valores abaixo são os padrões.
+
+[server]
+# 127.0.0.1 = só este PC enxerga o Core. Para os celulares, use o IP do Tailscale deste PC
+# (100.x.y.z). Nunca use 0.0.0.0 sem uma rede privada e autenticada.
+host = "127.0.0.1"
+port = 8765
+# Endereço do PC para o celular. Vazio = descobre sozinho pelo Tailscale (https://<seu-pc>.<rede>.ts.net).
+# public_url = "https://meu-pc.minha-rede.ts.net"
+# HTTPS direto no Core (opcional; o Tailscale já criptografa o tráfego entre os aparelhos):
+# tls_cert = "C:\\caminho\\cert.pem"
+# tls_key = "C:\\caminho\\key.pem"
+heartbeat_timeout = 45        # segundos sem sinal do dispositivo até ele ser dado como offline
+
+[commands]
+ttl_seconds = 86400           # tempo máximo de um comando na fila de um dispositivo offline (24 h)
+sensitive_ttl_seconds = 300   # validade de um comando sensível depois de confirmado
+confirm_ttl_seconds = 300     # tempo para você confirmar uma ação sensível
+
+[ai]
+# OpenJarvis: https://github.com/open-jarvis/OpenJarvis
+# Inicie com:  jarvis serve --host 127.0.0.1 --port 8000 --engine ollama --model qwen3:8b --agent simple
+# A chave (se você configurou uma no OpenJarvis) vai na variável de ambiente OPENJARVIS_API_KEY.
+enabled = true
+url = "http://127.0.0.1:8000"
+model = "qwen3:8b"
+timeout = 15

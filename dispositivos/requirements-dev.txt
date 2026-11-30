@@ -1,0 +1,3 @@
+-r requirements.txt
+pytest>=9
+httpx2>=2.0                    # usado pelo TestClient do Starlette nos testes

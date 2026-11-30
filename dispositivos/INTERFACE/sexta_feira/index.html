@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0c14">
+  <meta name="color-scheme" content="dark">
+  <title>Sexta-Feira</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="app.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+<div class="app" id="app" data-mode="pc" data-boot="1">
+  <nav class="rail" aria-label="Seções">
+    <div class="brand" aria-hidden="true">
+      <svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="12" class="b-ring"/><path d="M16 4a12 12 0 0 1 0 24a8 8 0 0 0 0-24z" class="b-moon"/></svg>
+    </div>
+    <span class="rail-glow" id="railGlow" aria-hidden="true"></span>
+    <button class="nav" data-page="home" aria-current="page">
+      <svg viewBox="0 0 24 24"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4v-5H9v5H5a1 1 0 0 1-1-1z"/></svg><span>Início</span></button>
+    <button class="nav" data-page="devices">
+      <svg viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="9" rx="1.5"/><path d="M7 18h5"/><rect x="17.5" y="8" width="4" height="10" rx="1"/></svg><span>Aparelhos</span></button>
+    <button class="nav" data-page="history">
+      <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4"/><path d="M12 8v4l3 2"/></svg><span>Histórico</span></button>
+    <button class="nav pc-only" data-page="phone">
+      <svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/></svg><span>Celular</span></button>
+    <button class="nav" data-page="settings">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></svg><span>Ajustes</span></button>
+    <button class="halt pc-only" id="haltBtn" title="Interrompe o envio de comandos para todos os aparelhos">
+      <svg viewBox="0 0 24 24"><path d="M8 3h8l5 5v8l-5 5H8l-5-5V8z"/><path d="M9 9h6v6H9z"/></svg><span id="haltLabel">Parar tudo</span></button>
+  </nav>
+
+  <main class="stage">
+    <header class="top">
+      <h1 class="title" id="pageTitle">Início</h1>
+      <div class="chips">
+        <span class="chip" id="chipCore"><i class="dot"></i><span>Conectando…</span></span>
+        <span class="chip" id="chipAi"><i class="dot"></i><span>IA</span></span>
+      </div>
+    </header>
+
+    <section class="page active" data-page="home">
+      <div class="hero">
+        <div class="orb-wrap"><canvas class="orb" id="orb" aria-hidden="true"></canvas></div>
+        <div class="hero-text">
+          <p class="hello" id="hello">Olá</p>
+          <p class="state" id="stateLine">Estou iniciando os sistemas.</p>
+          <p class="heard" id="heard" aria-live="polite"></p>
+        </div>
+      </div>
+      <div class="home-grid">
+        <div class="panel">
+          <div class="panel-head"><h2>Aparelhos</h2><button class="link" data-goto="devices">Ver todos</button></div>
+          <ul class="mini-devices" id="miniDevices"></ul>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Último pedido</h2><button class="link" data-goto="history">Histórico</button></div>
+          <div id="lastCommand" class="last"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page" data-page="devices">
+      <div class="cards" id="deviceCards"></div>
+    </section>
+
+    <section class="page" data-page="history">
+      <ol class="history" id="history"></ol>
+    </section>
+
+    <section class="page pc-only" data-page="phone">
+      <div class="phone-grid">
+        <div class="panel qr-panel">
+          <h2>Conectar um celular</h2>
+          <p class="muted">Abra a câmera do celular e aponte para o código. O link vale 5 minutos e serve para um aparelho.</p>
+          <div class="qr" id="qrBox"><button class="btn primary" id="qrBtn">Gerar código</button></div>
+          <p class="code-line" id="qrCode"></p>
+        </div>
+        <div class="panel">
+          <h2>Acesso de fora de casa</h2>
+          <p class="muted" id="remoteMsg">Verificando o Tailscale…</p>
+          <ol class="steps" id="remoteSteps">
+            <li>Instale o Tailscale neste PC e no celular, com a mesma conta.</li>
+            <li>Clique em <b>Ativar acesso remoto</b>. Só os aparelhos da sua conta enxergam o PC.</li>
+            <li>Gere o código e leia com o celular. No navegador do celular, toque em <b>Instalar app</b>.</li>
+          </ol>
+          <div class="row">
+            <button class="btn" id="remoteBtn">Ativar acesso remoto</button>
+            <a class="btn ghost" id="tsLink" href="https://tailscale.com/download" target="_blank" rel="noopener">Baixar Tailscale</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page" data-page="settings">
+      <div class="panel settings">
+        <label class="field"><span>Como devo te chamar?</span><input id="nameInput" maxlength="30" placeholder="senhor"></label>
+        <label class="switch"><input type="checkbox" id="motionInput"><span>Animações reduzidas</span></label>
+        <div class="field"><span>Desempenho da animação</span><output id="fpsOut">medindo…</output></div>
+        <div class="field phone-only"><span>Este celular</span>
+          <div class="row"><button class="btn" id="notifyBtn">Permitir notificações</button><button class="btn danger" id="forgetBtn">Desconectar</button></div></div>
+        <p class="muted pc-only">A voz do PC usa a palavra “Sexta-Feira”. Ações sensíveis, como desligar o PC, sempre pedem o seu clique para confirmar.</p>
+      </div>
+    </section>
+  </main>
+
+  <form class="dock" id="dock" autocomplete="off">
+    <div class="targets" id="targets" role="radiogroup" aria-label="Dispositivo"></div>
+    <div class="bar">
+      <button type="button" class="mic" id="micBtn" aria-pressed="false" title="Falar com a Sexta-Feira">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      </button>
+      <input id="cmdInput" placeholder="Peça algo… ex.: abra meu projeto no computador" maxlength="500" aria-label="Pedido">
+      <button class="send" id="sendBtn" type="submit">Enviar</button>
+    </div>
+  </form>
+</div>
+
+<section class="pair-screen" id="pairScreen" hidden>
+  <div class="pair-card">
+    <canvas class="orb small" id="pairOrb" aria-hidden="true"></canvas>
+    <h1>Conectar à Sexta-Feira</h1>
+    <p class="muted" id="pairMsg">Dê um nome para este celular e toque em Conectar.</p>
+    <label class="field"><span>Nome do aparelho</span><input id="pairName" maxlength="40"></label>
+    <button class="btn primary wide" id="pairBtn">Conectar</button>
+  </div>
+</section>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+</body>
+</html>

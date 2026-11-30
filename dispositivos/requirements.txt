@@ -1,0 +1,5 @@
+# Dependencias de execucao do JARVIS (Python 3.11 ou superior; recomendado 3.12 ou 3.13).
+# Somente pacotes que funcionam sem compilador C (nada de uvicorn[standard], que puxa pyyaml/httptools).
+starlette>=1.7,<2
+uvicorn>=0.54
+websockets>=14

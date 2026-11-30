@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sexta-Feira</title>
+<style>
+  :root { --ink:#0b0c14; --text:#ece9f5; --muted:#8f8ca8; --amber:#ffa24a; --bad:#ff5d7a; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--ink); color:var(--text);
+    font: 16px/1.45 "Roboto", system-ui, sans-serif; }
+  main { min-height:100%; display:flex; flex-direction:column; justify-content:center; gap:18px; padding:28px 24px; }
+  .mark { width:96px; height:96px; align-self:center; }
+  .mark circle { fill:none; stroke:var(--amber); stroke-width:3; }
+  .mark path { fill:var(--amber); }
+  .mark { animation: breathe 3.2s ease-in-out infinite; }
+  @keyframes breathe { 50% { transform: scale(1.06); } }
+  h1 { margin:0; text-align:center; font-size:28px; font-weight:600; letter-spacing:-.02em; }
+  p { margin:0; color:var(--muted); text-align:center; }
+  ol { margin:4px 0 0; padding-left:22px; color:var(--muted); display:grid; gap:8px; }
+  ol b { color:var(--text); font-weight:600; }
+  button { border:0; border-radius:16px; padding:16px; font-size:17px; font-weight:600;
+    background:var(--amber); color:#1b1208; }
+  button:active { transform: scale(.97); }
+  #msg { min-height:1.4em; color:var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="19"/><path d="M32 13a19 19 0 0 1 0 38a12.5 12.5 0 0 0 0-38z"/></svg>
+  <h1>Conectar à Sexta-Feira</h1>
+  <p>Leia o QR Code que aparece no seu PC.</p>
+  <ol>
+    <li>Instale o <b>Tailscale</b> neste celular e entre com a mesma conta do PC.</li>
+    <li>No PC, abra a Sexta-Feira → <b>Celular</b> → <b>Gerar código</b>.</li>
+    <li>Toque no botão abaixo e aponte para o QR.</li>
+  </ol>
+  <button id="scan">Ler QR Code do PC</button>
+  <p id="msg" aria-live="polite"></p>
+</main>
+<script>
+  window.sextaNative = function (ev) {
+    if (ev.type === "scan" && !ev.ok) document.getElementById("msg").textContent = ev.text;
+  };
+  document.getElementById("scan").addEventListener("click", function () {
+    document.getElementById("msg").textContent = "";
+    if (window.SextaNative) SextaNative.scan();
+  });
+</script>
+</body>
+</html>

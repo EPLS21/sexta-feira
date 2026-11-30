@@ -1,0 +1,131 @@
+"""Operações reais no sistema operacional (Windows). Nenhuma usa shell nem texto livre de rede.
+
+IMPORTANTE: este módulo só foi exercitado em Linux nos testes automáticos (onde as operações
+exclusivas do Windows falham com BackendError). As chamadas Win32 precisam ser validadas no seu PC
+com `python -m jarvis_windows check` e testes manuais.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+
+class BackendError(RuntimeError):
+    """A operação não pôde ser feita (e o motivo é mostrado ao usuário)."""
+
+
+def _need_windows() -> None:
+    if sys.platform != "win32":
+        raise BackendError("Esta ação só está disponível no Windows.")
+
+
+_SPEAK_SCRIPT = (
+    "Add-Type -AssemblyName System.Speech;"
+    "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+    "try { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Male,"
+    "[System.Speech.Synthesis.VoiceAge]::Adult,0,[System.Globalization.CultureInfo]::GetCultureInfo('pt-BR')) } catch {};"
+    "$s.Speak($env:JARVIS_TEXT)"
+)
+
+
+class WindowsBackend:
+    # --- abrir coisas
+    def open_path(self, path: str) -> str:
+        _need_windows()
+        os.startfile(path)  # noqa: S606 - o caminho já foi validado pelo agente
+        return "aberto"
+
+    def launch(self, argv: list[str]) -> str:
+        exe = shutil.which(argv[0])
+        if exe is None:
+            raise BackendError(f"Executável «{argv[0]}» não encontrado no PC.")
+        proc = subprocess.Popen([exe, *argv[1:]], shell=False, close_fds=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.8)
+        code = proc.poll()
+        if code not in (None, 0):
+            raise BackendError(f"O programa terminou com erro (código {code}).")
+        return f"processo {proc.pid} iniciado"
+
+    # --- janelas
+    def _user32(self):
+        _need_windows()
+        import ctypes
+        return ctypes.windll.user32
+
+    def window(self, op: str) -> str:
+        u = self._user32()
+        if op in ("minimize_all", "restore_all"):
+            method = "MinimizeAll" if op == "minimize_all" else "UndoMinimizeALL"
+            r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                f"(New-Object -ComObject Shell.Application).{method}()"],
+                               capture_output=True, timeout=15)
+            if r.returncode != 0:
+                raise BackendError("O Windows recusou o comando de janelas.")
+            return "todas as janelas minimizadas" if op == "minimize_all" else "janelas restauradas"
+        if op == "switch_next":
+            VK_MENU, VK_TAB, UP = 0x12, 0x09, 0x0002
+            u.keybd_event(VK_MENU, 0, 0, 0)
+            u.keybd_event(VK_TAB, 0, 0, 0)
+            u.keybd_event(VK_TAB, 0, UP, 0)
+            u.keybd_event(VK_MENU, 0, UP, 0)
+            return "Alt+Tab enviado (a janela em primeiro plano pode demorar a mudar)"
+        hwnd = u.GetForegroundWindow()
+        if not hwnd:
+            raise BackendError("Nenhuma janela ativa.")
+        if op == "maximize_active":
+            u.ShowWindow(hwnd, 3)
+            if not u.IsZoomed(hwnd):
+                raise BackendError("A janela ativa não pôde ser maximizada.")
+            return "janela ativa maximizada"
+        if op == "minimize_active":
+            u.ShowWindow(hwnd, 6)
+            if not u.IsIconic(hwnd):
+                raise BackendError("A janela ativa não pôde ser minimizada.")
+            return "janela ativa minimizada"
+        raise BackendError("Operação de janela desconhecida.")
+
+    def close_active_window(self) -> str:
+        import ctypes
+        u = self._user32()
+        hwnd = u.GetForegroundWindow()
+        if not hwnd:
+            raise BackendError("Nenhuma janela ativa.")
+        buf = ctypes.create_unicode_buffer(256)
+        u.GetWindowTextW(hwnd, buf, 256)
+        if not u.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE: o programa ainda pode pedir para salvar
+            raise BackendError("O Windows recusou o pedido de fechamento.")
+        return f"pedido de fechamento enviado à janela «{buf.value or 'sem título'}»"
+
+    # --- sistema
+    def lock(self) -> str:
+        if not self._user32().LockWorkStation():
+            raise BackendError("O Windows não bloqueou a tela.")
+        return "tela bloqueada"
+
+    def shutdown(self, delay: int) -> str:
+        _need_windows()
+        r = subprocess.run(["shutdown", "/s", "/t", str(int(delay)), "/c", "JARVIS: desligamento solicitado"],
+                           capture_output=True, timeout=15)
+        if r.returncode != 0:
+            raise BackendError("O Windows recusou o desligamento.")
+        return f"desligamento agendado em {delay} s (para cancelar: shutdown /a)"
+
+    # --- voz e avisos
+    def notify(self, title: str, text: str) -> str:
+        _need_windows()
+        import ctypes
+        threading.Thread(target=ctypes.windll.user32.MessageBoxW, args=(0, text, title, 0x40), daemon=True).start()
+        return "aviso aberto na tela do PC (sem confirmação de leitura)"
+
+    def speak(self, text: str) -> str:
+        _need_windows()
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", _SPEAK_SCRIPT],
+                           env={**os.environ, "JARVIS_TEXT": text}, capture_output=True, timeout=60)
+        if r.returncode != 0:
+            raise BackendError("A síntese de voz do Windows falhou.")
+        return "fala concluída"

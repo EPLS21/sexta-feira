@@ -8,3 +8,25 @@ ui/dist/
 .env
 .claude/
 amostras-voz/
+
+# App Android (2.0)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore.properties
+*.jks
+*.keystore
+*.apk
+
+# Sexta-Feira dispositivos (2.0): dados e configurações do seu PC
+dispositivos/LOGS/*
+!dispositivos/LOGS/.gitkeep
+dispositivos/MEMORY/*
+!dispositivos/MEMORY/.gitkeep
+dispositivos/VOICE/model/
+dispositivos/CONFIG/jarvis.toml
+dispositivos/CONFIG/pc_agent.toml
+dispositivos/CONFIG/admin_token.txt
+dispositivos/CONFIG/pc_device.json
+.pytest_cache/

@@ -1,0 +1,412 @@
+"""Device Center: dispositivos, pareamento, fila de comandos, confirmações e emergência."""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import secrets
+import time
+from typing import Callable
+
+from jarvis_protocol import (CATALOG, KINDS, Status, command_sig_fields, filter_capabilities,
+                             actions_for_kind, summarize)
+from jarvis_security import (canonical_text, hash_token, new_pairing_code, new_token, normalize_pairing_code,
+                             sign, signing_key_from_hash)
+
+from .config import Settings
+from .db import Database
+from .hub import Hub
+from .interpreter import Interpreter
+
+log = logging.getLogger("jarvis.center")
+
+
+class PairingError(Exception):
+    """Código de pareamento inválido, expirado ou já usado."""
+
+
+class CommandError(Exception):
+    """Operação inválida para o estado atual do comando."""
+
+
+def _slug(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return slug[:32] or "dispositivo"
+
+
+class DeviceCenter:
+    def __init__(self, settings: Settings, db: Database, hub: Hub, interpreter: Interpreter,
+                 clock: Callable[[], float] = time.time):
+        self.settings = settings
+        self.db = db
+        self.hub = hub
+        self.interpreter = interpreter
+        self.clock = clock
+        self.ai_online: bool | None = None
+        self._requests: dict[str, list[float]] = {}
+        self.controllers: set[str] = set()  # aparelhos com a interface aberta (recebem o estado ao vivo)
+        row = db.one("SELECT value FROM kv WHERE key='panic'")
+        self.panic = bool(row and row["value"] == "1")
+
+    # ------------------------------------------------------------------ util
+    def now(self) -> float:
+        return self.clock()
+
+    def log(self, kind: str, message: str, *, level: str = "info",
+            device_id: str | None = None, command_id: str | None = None) -> None:
+        self.db.execute("INSERT INTO activity(ts,level,kind,device_id,command_id,message) VALUES(?,?,?,?,?,?)",
+                        (self.now(), level, kind, device_id, command_id, message))
+        log.log(logging.WARNING if level == "warning" else logging.INFO, "%s: %s", kind, message)
+
+    def activity(self, limit: int = 100) -> list[dict]:
+        return self.db.query("SELECT * FROM activity ORDER BY id DESC LIMIT ?", (max(1, min(limit, 500)),))
+
+    # --------------------------------------------------------------- pareamento
+    def create_pairing(self) -> dict:
+        code = new_pairing_code()
+        now = self.now()
+        expires = now + self.settings.pairing_ttl
+        self.db.execute("INSERT INTO pairing(code_hash,created_at,expires_at) VALUES(?,?,?)",
+                        (hash_token(code), now, expires))
+        self.log("pairing", "Código de pareamento criado.")
+        return {"code": code, "expires_at": expires, "expires_in": self.settings.pairing_ttl}
+
+    def pair(self, code: str, name: str, kind: str, capabilities: object, aliases: object) -> dict:
+        norm = normalize_pairing_code(code)
+        if not norm:
+            raise PairingError("Código inválido.")
+        name = str(name)
+        if any(ord(c) < 32 or ord(c) == 127 for c in name):  # antes de normalizar espaços
+            raise PairingError("O nome do dispositivo não pode ter caracteres de controle.")
+        name = " ".join(name.split())
+        if not 1 <= len(name) <= 40:
+            raise PairingError("Nome do dispositivo deve ter de 1 a 40 caracteres.")
+        if kind not in KINDS:
+            raise PairingError("Tipo de dispositivo inválido.")
+        now = self.now()
+        # consumo atômico: só um dispositivo consegue usar o código
+        used = self.db.execute("UPDATE pairing SET used=1 WHERE code_hash=? AND used=0 AND expires_at>?",
+                               (hash_token(norm), now))
+        if not used:
+            raise PairingError("Código inválido, expirado ou já usado.")
+        token = new_token()
+        base = slug = _slug(name)
+        n = 2
+        while self.db.one("SELECT 1 AS x FROM devices WHERE id=?", (slug,)):
+            slug, n = f"{base}-{n}", n + 1
+        caps = filter_capabilities(kind, capabilities) or []
+        alias_list = [a.strip()[:40] for a in aliases if isinstance(a, str) and a.strip()][:8] \
+            if isinstance(aliases, list) else []
+        self.db.execute(
+            "INSERT INTO devices(id,name,kind,aliases,capabilities,token_hash,created_at) VALUES(?,?,?,?,?,?,?)",
+            (slug, name, kind, json.dumps(alias_list), json.dumps(caps), hash_token(token), now))
+        self.log("pairing", f"Dispositivo «{name}» ({kind}) pareado.", device_id=slug)
+        return {"device_id": slug, "token": token, "capabilities": caps}
+
+    def authenticate(self, token: str) -> dict | None:
+        if not token:
+            return None
+        row = self.db.one("SELECT * FROM devices WHERE token_hash=? AND revoked=0", (hash_token(token),))
+        return self._device_row(row) if row else None
+
+    async def revoke_device(self, device_id: str) -> bool:
+        changed = self.db.execute("UPDATE devices SET revoked=1 WHERE id=? AND revoked=0", (device_id,))
+        if not changed:
+            return False
+        self.db.execute("UPDATE commands SET status=?, updated_at=?, result=? WHERE target=? AND status IN (?,?,?,?)",
+                        (Status.CANCELLED, self.now(), json.dumps({"ok": False, "detail": "Dispositivo removido."}),
+                         device_id, *Status.OPEN))
+        self.log("pairing", "Dispositivo removido.", level="warning", device_id=device_id)
+        conn = self.hub._devices.get(device_id)  # derruba a conexão ativa
+        if conn is not None:
+            try:
+                await conn.ws.close(code=4403)
+            except Exception:
+                pass
+        await self.broadcast()
+        return True
+
+    @staticmethod
+    def _device_row(row: dict) -> dict:
+        row = dict(row)
+        row["aliases"] = json.loads(row["aliases"])
+        row["capabilities"] = json.loads(row["capabilities"])
+        return row
+
+    def list_devices(self) -> list[dict]:
+        counts = {r["target"]: r["n"] for r in self.db.query(
+            "SELECT target, COUNT(*) AS n FROM commands WHERE status IN (?,?) AND target IS NOT NULL GROUP BY target",
+            (Status.QUEUED, Status.SENT))}
+        out = []
+        for row in self.db.query("SELECT * FROM devices WHERE revoked=0 ORDER BY created_at"):
+            d = self._device_row(row)
+            online = self.hub.is_online(d["id"], self.settings.heartbeat_timeout)
+            out.append({"id": d["id"], "name": d["name"], "kind": d["kind"], "aliases": d["aliases"],
+                        "capabilities": d["capabilities"], "online": online,
+                        "last_seen": self.hub.last_seen(d["id"]) or d["last_seen"],
+                        "queued": counts.get(d["id"], 0)})
+        return out
+
+    # ----------------------------------------------------------------- comandos
+    def _command(self, row: dict) -> dict:
+        params = json.loads(row["params"])
+        target = self.db.one("SELECT name FROM devices WHERE id=?", (row["target"],)) if row["target"] else None
+        return {"id": row["id"], "created_at": row["created_at"], "updated_at": row["updated_at"],
+                "text": row["text"], "action": row["action"], "params": params,
+                "summary": summarize(row["action"], params), "target": row["target"],
+                "target_name": target["name"] if target else None, "status": row["status"],
+                "sensitive": bool(row["sensitive"]), "source": row["source"], "origin": row["origin"],
+                "expires_at": row["expires_at"], "result": json.loads(row["result"]) if row["result"] else None}
+
+    def get_command(self, cid: str) -> dict | None:
+        row = self.db.one("SELECT * FROM commands WHERE id=?", (cid,))
+        return self._command(row) if row else None
+
+    def recent_commands(self, limit: int = 40) -> list[dict]:
+        rows = self.db.query("SELECT * FROM commands ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,))
+        return [self._command(r) for r in rows]
+
+    async def submit(self, text: str, target: str | None = None, origin: str = "panel") -> dict:
+        text = " ".join(str(text).split())
+        if not text:
+            raise ValueError("Digite um pedido.")
+        if len(text) > 500:
+            raise ValueError("O pedido pode ter no máximo 500 caracteres.")
+        now = self.now()
+        cid = secrets.token_hex(6)
+        interp = None
+        if self.panic:
+            status, result = Status.REJECTED, {"ok": False, "detail": "Modo de emergência ativo. Libere-o no painel."}
+        else:
+            interp = await self.interpreter.interpret(text, self.list_devices(), explicit_target=target)
+            if interp.error:
+                status = Status.REJECTED
+                result = {"ok": False, "detail": interp.error, "candidates": interp.candidates}
+            else:
+                status = Status.PENDING_CONFIRMATION if CATALOG[interp.action].sensitive else Status.QUEUED
+                result = None
+        sensitive = bool(interp and interp.action and CATALOG[interp.action].sensitive and not interp.error)
+        ttl = self.settings.confirm_ttl if status == Status.PENDING_CONFIRMATION else self.settings.command_ttl
+        self.db.execute(
+            "INSERT INTO commands(id,created_at,updated_at,text,action,params,target,status,sensitive,source,origin,"
+            "issued_at,expires_at,result) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (cid, now, now, text, interp.action if interp else None,
+             json.dumps(interp.params if interp else {}, ensure_ascii=False),
+             interp.target if interp else None, status, int(sensitive),
+             interp.source if interp else "regras", origin, now,
+             now + ttl if status in Status.OPEN else None, json.dumps(result) if result else None))
+        self.log("command", f"«{text}» -> {status}" + (f" ({summarize(interp.action, interp.params)})"
+                 if interp and interp.action else ""), command_id=cid, device_id=interp.target if interp else None,
+                 level="warning" if status == Status.REJECTED else "info")
+        await self.broadcast()
+        if status == Status.QUEUED:
+            await self._dispatch(cid)
+        return self.get_command(cid)
+
+    async def confirm(self, cid: str, approve: bool) -> dict:
+        cmd = self.get_command(cid)
+        if cmd is None:
+            raise KeyError(cid)
+        self.expire_stale()
+        cmd = self.get_command(cid)
+        if cmd["status"] != Status.PENDING_CONFIRMATION:
+            raise CommandError("Este comando não está aguardando confirmação.")
+        now = self.now()
+        if approve:
+            if self.panic:
+                raise CommandError("Modo de emergência ativo.")
+            self.db.execute("UPDATE commands SET status=?, issued_at=?, expires_at=?, updated_at=? WHERE id=?",
+                            (Status.QUEUED, now, now + self.settings.sensitive_ttl, now, cid))
+            self.log("command", "Comando sensível confirmado.", command_id=cid, device_id=cmd["target"])
+        else:
+            self._finish(cid, Status.CANCELLED, {"ok": False, "detail": "Recusado pelo usuário."})
+            self.log("command", "Comando sensível recusado.", command_id=cid, device_id=cmd["target"])
+        await self.broadcast()
+        if approve:
+            await self._dispatch(cid)
+        return self.get_command(cid)
+
+    async def cancel(self, cid: str) -> dict:
+        cmd = self.get_command(cid)
+        if cmd is None:
+            raise KeyError(cid)
+        if cmd["status"] not in (Status.PENDING_CONFIRMATION, Status.QUEUED):
+            raise CommandError("Só dá para cancelar comandos que ainda não foram enviados.")
+        self._finish(cid, Status.CANCELLED, {"ok": False, "detail": "Cancelado pelo usuário."})
+        self.log("command", "Comando cancelado.", command_id=cid, device_id=cmd["target"])
+        await self.broadcast()
+        return self.get_command(cid)
+
+    def _finish(self, cid: str, status: str, result: dict) -> None:
+        self.db.execute("UPDATE commands SET status=?, result=?, updated_at=? WHERE id=?",
+                        (status, json.dumps(result, ensure_ascii=False), self.now(), cid))
+
+    def _signed_message(self, row: dict) -> dict | None:
+        dev = self.db.one("SELECT token_hash FROM devices WHERE id=? AND revoked=0", (row["target"],))
+        if dev is None:
+            return None
+        params = json.loads(row["params"])
+        fields = command_sig_fields(row["id"], row["target"], row["action"], params,
+                                    row["issued_at"], row["expires_at"])
+        sig = sign(signing_key_from_hash(dev["token_hash"]), fields)
+        return {"type": "command", "id": row["id"], "action": row["action"], "params": params,
+                "issued_at": fields["issued_at"], "expires_at": fields["expires_at"], "sig": sig,
+                "canon": canonical_text(fields)}
+
+    async def _dispatch(self, cid: str) -> bool:
+        if self.panic:
+            return False
+        row = self.db.one("SELECT * FROM commands WHERE id=? AND status IN (?,?)", (cid, Status.QUEUED, Status.SENT))
+        if row is None or not row["target"]:
+            return False
+        if not self.hub.is_online(row["target"], self.settings.heartbeat_timeout):
+            return False
+        msg = self._signed_message(row)
+        if msg is None or not await self.hub.send_device(row["target"], msg):
+            return False
+        self.db.execute("UPDATE commands SET status=?, updated_at=? WHERE id=? AND status=?",
+                        (Status.SENT, self.now(), cid, Status.QUEUED))
+        self.log("command", "Comando enviado ao dispositivo.", command_id=cid, device_id=row["target"])
+        await self.broadcast()
+        return True
+
+    async def deliver_pending(self, device_id: str) -> int:
+        self.expire_stale()
+        rows = self.db.query("SELECT id FROM commands WHERE target=? AND status IN (?,?) ORDER BY created_at, rowid",
+                             (device_id, Status.QUEUED, Status.SENT))
+        sent = 0
+        for row in rows:
+            if await self._dispatch(row["id"]):
+                sent += 1
+        return sent
+
+    def expire_stale(self) -> int:
+        now = self.now()
+        changed = 0
+        stale = self.db.query("SELECT id, status FROM commands WHERE status IN (?,?,?) AND expires_at IS NOT NULL "
+                              "AND expires_at < ?", (Status.PENDING_CONFIRMATION, Status.QUEUED, Status.SENT, now))
+        for row in stale:
+            detail = ("Confirmação não recebida a tempo." if row["status"] == Status.PENDING_CONFIRMATION
+                      else "O dispositivo não executou a tempo (comando expirou).")
+            self._finish(row["id"], Status.EXPIRED, {"ok": False, "detail": detail})
+            self.log("command", detail, level="warning", command_id=row["id"])
+            changed += 1
+        hung = self.db.query("SELECT id FROM commands WHERE status=? AND updated_at < ?",
+                             (Status.ACKED, now - self.settings.exec_timeout))
+        for row in hung:
+            self._finish(row["id"], Status.FAILED, {"ok": False, "detail": "O dispositivo não informou o resultado."})
+            self.log("command", "Sem resultado do dispositivo.", level="warning", command_id=row["id"])
+            changed += 1
+        return changed
+
+    # ---------------------------------------------------------- mensagens de dispositivo
+    async def device_connected(self, dev: dict, ws) -> None:
+        await self.hub.attach_device(dev["id"], ws)
+        self.db.execute("UPDATE devices SET last_seen=? WHERE id=?", (self.now(), dev["id"]))
+        self.log("device", f"«{dev['name']}» conectou.", device_id=dev["id"])
+        await self.broadcast()
+
+    async def device_disconnected(self, dev: dict, ws) -> None:
+        if self.hub.detach_device(dev["id"], ws):
+            self.controllers.discard(dev["id"])
+            self.db.execute("UPDATE devices SET last_seen=? WHERE id=?", (self.now(), dev["id"]))
+            self.log("device", f"«{dev['name']}» desconectou.", device_id=dev["id"])
+            await self.broadcast()
+
+    async def handle_device_message(self, dev: dict, ws, msg: dict) -> dict | None:
+        self.hub.touch(dev["id"], ws)
+        kind = msg.get("type")
+        cid = msg.get("id") if isinstance(msg.get("id"), str) else ""
+        if kind == "ping":
+            return {"type": "pong", "server_time": self.now()}
+        if kind == "hello":
+            caps = filter_capabilities(dev["kind"], msg.get("capabilities"))
+            if caps:
+                self.db.execute("UPDATE devices SET capabilities=? WHERE id=?", (json.dumps(caps), dev["id"]))
+            if msg.get("controller") is True:
+                self.controllers.add(dev["id"])
+            await self.broadcast()
+            await self.deliver_pending(dev["id"])
+        elif kind == "ack" and cid:
+            changed = self.db.execute("UPDATE commands SET status=?, updated_at=? WHERE id=? AND target=? AND status=?",
+                                      (Status.ACKED, self.now(), cid, dev["id"], Status.SENT))
+            if changed:
+                await self.broadcast()
+        elif kind == "request":
+            return await self._device_request(dev, msg)
+        elif kind == "result" and cid:
+            ok = bool(msg.get("ok"))
+            detail = str(msg.get("detail", ""))[:2000]
+            row = self.db.one("SELECT status FROM commands WHERE id=? AND target=?", (cid, dev["id"]))
+            if row and row["status"] in (Status.SENT, Status.ACKED):
+                self._finish(cid, Status.DONE if ok else Status.FAILED, {"ok": ok, "detail": detail})
+                self.log("command", ("Concluído: " if ok else "Falhou: ") + detail[:200],
+                         level="info" if ok else "warning", command_id=cid, device_id=dev["id"])
+                await self.broadcast()
+        return None
+
+    REQUESTS_PER_MINUTE = 20
+
+    async def _device_request(self, dev: dict, msg: dict) -> dict:
+        """Um dispositivo pareado (ex.: o celular, por voz) pede um comando. Ações sensíveis ficam aguardando
+        confirmação no PC; o celular não confirma nada."""
+        rid = msg.get("rid") if isinstance(msg.get("rid"), str) else ""
+        reply = {"type": "request_result", "rid": rid[:64]}
+        now = self.now()
+        recent = [t for t in self._requests.get(dev["id"], []) if now - t < 60]
+        if len(recent) >= self.REQUESTS_PER_MINUTE:
+            self._requests[dev["id"]] = recent
+            return {**reply, "ok": False, "status": "rejected", "detail": "Muitos pedidos seguidos. Aguarde um minuto."}
+        self._requests[dev["id"]] = recent + [now]
+        text = msg.get("text")
+        target = msg.get("target") if isinstance(msg.get("target"), str) and msg.get("target") else None
+        if not isinstance(text, str):
+            return {**reply, "ok": False, "status": "rejected", "detail": "Pedido vazio."}
+        try:
+            cmd = await self.submit(text, target, origin=dev["id"])
+        except ValueError as exc:
+            return {**reply, "ok": False, "status": "rejected", "detail": str(exc)}
+        detail = (cmd.get("result") or {}).get("detail")
+        if cmd["status"] == Status.PENDING_CONFIRMATION:
+            detail = "Ação sensível: confirme no PC para executar."
+        return {**reply, "ok": cmd["status"] != Status.REJECTED, "status": cmd["status"], "id": cmd["id"],
+                "summary": cmd.get("summary"), "target_name": cmd.get("target_name"), "detail": detail}
+
+    # ---------------------------------------------------------------- emergência
+    async def emergency(self) -> dict:
+        self.panic = True
+        self.db.execute("INSERT INTO kv(key,value) VALUES('panic','1') ON CONFLICT(key) DO UPDATE SET value='1'")
+        self.db.execute("UPDATE commands SET status=?, updated_at=?, result=? WHERE status IN (?,?)",
+                        (Status.CANCELLED, self.now(),
+                         json.dumps({"ok": False, "detail": "Cancelado pelo botão de emergência."}),
+                         Status.PENDING_CONFIRMATION, Status.QUEUED))
+        self.log("security", "BOTÃO DE EMERGÊNCIA acionado.", level="warning")
+        await self.hub.broadcast_devices({"type": "halt", "reason": "emergency"})
+        await self.broadcast()
+        return {"panic": True}
+
+    async def clear_emergency(self) -> dict:
+        self.panic = False
+        self.db.execute("INSERT INTO kv(key,value) VALUES('panic','0') ON CONFLICT(key) DO UPDATE SET value='0'")
+        self.log("security", "Modo de emergência liberado.", level="warning")
+        await self.hub.broadcast_devices({"type": "resume"})
+        await self.broadcast()
+        return {"panic": False}
+
+    # -------------------------------------------------------------------- estado
+    def ai_status(self) -> dict:
+        s = self.settings
+        return {"enabled": bool(s.ai_enabled), "model": s.ai_model, "online": self.ai_online}
+
+    def state(self) -> dict:
+        self.expire_stale()
+        return {"type": "state", "server_time": self.now(), "panic": self.panic,
+                "devices": self.list_devices(), "commands": self.recent_commands(40), "ai": self.ai_status(),
+                "actions": {k: actions_for_kind(k) for k in KINDS}}
+
+    async def broadcast(self) -> None:
+        state = self.state()
+        await self.hub.broadcast_panels(state)
+        for dev_id in list(self.controllers):
+            if not await self.hub.send_device(dev_id, state):
+                self.controllers.discard(dev_id)

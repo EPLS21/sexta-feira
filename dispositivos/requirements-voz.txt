@@ -1,0 +1,3 @@
+# Voz no PC: reconhecimento offline em portugues (Vosk) e microfone (sounddevice).
+vosk>=0.3.45
+sounddevice>=0.4.6

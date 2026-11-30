@@ -1,0 +1,252 @@
+"""Agente do PC: conecta ao Core e executa SOMENTE ações do catálogo, depois de verificar:
+
+1. assinatura HMAC do comando (autenticidade e integridade);
+2. validade (expires_at) e repetição (o mesmo id nunca é executado duas vezes);
+3. ação presente no catálogo e declarada por este agente;
+4. parâmetros válidos e resolvidos contra listas locais (projetos, aplicativos, pastas permitidas).
+
+O resultado devolvido ao Core é o resultado REAL da operação, inclusive falhas.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import time
+import tomllib
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from jarvis_protocol import CATALOG, ActionError, command_sig_fields, fold, validate
+from jarvis_protocol.client import serve_forever
+from jarvis_security import signing_key_from_token, verify
+
+from . import __version__
+from .backend import BackendError, WindowsBackend
+
+log = logging.getLogger("jarvis.agent")
+
+BLOCKED_EXTENSIONS = {".exe", ".bat", ".cmd", ".com", ".msi", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf",
+                      ".scr", ".lnk", ".reg", ".hta", ".jar", ".dll", ".cpl", ".pif", ".msc"}
+SKIP_DIRS = {"node_modules", "$recycle.bin", "system volume information", "appdata", "windows", "program files",
+             "program files (x86)", "__pycache__"}
+DEFAULT_APPS = {"bloco de notas": ["notepad.exe"], "notepad": ["notepad.exe"], "calculadora": ["calc.exe"],
+                "explorador": ["explorer.exe"], "explorer": ["explorer.exe"], "paint": ["mspaint.exe"]}
+SHUTDOWN_DELAY = 60
+
+
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+class AgentError(Exception):
+    """Falha esperada de uma ação (o texto é mostrado ao usuário)."""
+
+
+@dataclass
+class AgentConfig:
+    projects: dict[str, str] = field(default_factory=dict)
+    editor: list[str] = field(default_factory=list)
+    apps: dict[str, list[str]] = field(default_factory=lambda: dict(DEFAULT_APPS))
+    search_roots: list[str] = field(default_factory=list)
+    skew_tolerance: float = 300.0
+
+    @classmethod
+    def load(cls, path: Path | None) -> "AgentConfig":
+        cfg = cls()
+        data = {}
+        if path and Path(path).is_file():
+            with open(path, "rb") as fh:
+                data = tomllib.load(fh)
+        cfg.projects = {fold(k): os.path.expandvars(os.path.expanduser(v))
+                        for k, v in data.get("projects", {}).items()}
+        cfg.editor = list(data.get("editor", {}).get("command", []))
+        for name, argv in data.get("apps", {}).items():
+            if isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv):
+                cfg.apps[fold(name)] = argv
+        roots = data.get("search", {}).get("roots") or [str(Path.home() / d) for d in ("Documents", "Desktop")]
+        cfg.search_roots = [os.path.expandvars(os.path.expanduser(r)) for r in roots]
+        cfg.skew_tolerance = float(data.get("security", {}).get("clock_skew_seconds", cfg.skew_tolerance))
+        return cfg
+
+
+def _inside(path: str, roots: list[str]) -> bool:
+    real = os.path.realpath(path)
+    for root in roots:
+        base = os.path.realpath(root)
+        try:
+            if os.path.commonpath([real, base]) == base:
+                return True
+        except ValueError:  # unidades diferentes
+            continue
+    return False
+
+
+class DeviceAgent:
+    def __init__(self, device_id: str, token: str, config: AgentConfig, backend=None, clock=time.time):
+        self.device_id = device_id
+        self._key = signing_key_from_token(token)
+        self.config = config
+        self.backend = backend or WindowsBackend()
+        self.clock = clock
+        self.halted = False
+        self._results: OrderedDict[str, dict] = OrderedDict()
+        self._handlers = {
+            "open_project": self._open_project, "open_app": self._open_app, "search_files": self._search_files,
+            "open_file": self._open_file, "window": self._window, "close_window": self._close_window,
+            "lock_screen": self._lock_screen, "shutdown_pc": self._shutdown_pc, "notify": self._notify,
+            "speak": self._speak,
+        }
+        self.capabilities = sorted(a for a in self._handlers if "windows" in CATALOG[a].platforms)
+
+    # ---------------------------------------------------------------- mensagens
+    def hello(self) -> dict:
+        return {"type": "hello", "capabilities": self.capabilities, "version": __version__}
+
+    def handle_message(self, msg: dict) -> list[dict]:
+        kind = msg.get("type")
+        if kind == "halt":
+            self.halted = True
+            log.warning("Modo de emergência: execução suspensa.")
+        elif kind == "resume":
+            self.halted = False
+        elif kind == "welcome":
+            self.halted = bool(msg.get("panic"))
+        elif kind == "command":
+            return self.handle_command(msg)
+        return []
+
+    def _remember(self, cid: str, result: dict) -> dict:
+        self._results[cid] = result
+        while len(self._results) > 500:
+            self._results.popitem(last=False)
+        return result
+
+    def _fail(self, cid: str, detail: str) -> list[dict]:
+        return [{"type": "result", "id": cid, "ok": False, "detail": detail}]
+
+    def handle_command(self, msg: dict) -> list[dict]:
+        cid = msg.get("id")
+        if not isinstance(cid, str) or not cid:
+            return []
+        if cid in self._results:  # reenvio do Core (ex.: reconexão): não executa de novo
+            return [self._results[cid]]
+        if self.halted:
+            return self._fail(cid, "O agente está em modo de emergência e não executa comandos.")
+        action, params = msg.get("action"), msg.get("params")
+        issued, expires = msg.get("issued_at"), msg.get("expires_at")
+        if not isinstance(action, str) or not isinstance(params, dict) \
+                or not isinstance(issued, (int, float)) or not isinstance(expires, (int, float)):
+            return self._fail(cid, "Comando malformado.")
+        fields = command_sig_fields(cid, self.device_id, action, params, issued, expires)
+        if not verify(self._key, fields, msg.get("sig", "")):
+            log.warning("Comando %s com assinatura inválida foi recusado.", cid)
+            return self._fail(cid, "Assinatura do comando inválida. Nada foi executado.")
+        if self.clock() > expires + self.config.skew_tolerance:
+            return self._fail(cid, "Comando expirado. Nada foi executado.")
+        if action not in self._handlers or action not in self.capabilities:
+            return self._fail(cid, f"Ação «{action}» não é suportada por este PC.")
+        try:
+            clean = validate(action, params)
+        except ActionError as exc:
+            return self._fail(cid, f"Parâmetros recusados: {exc}")
+        replies = [{"type": "ack", "id": cid}]
+        try:
+            detail = self._handlers[action](**clean)
+            result = {"type": "result", "id": cid, "ok": True, "detail": detail}
+        except (AgentError, BackendError) as exc:
+            result = {"type": "result", "id": cid, "ok": False, "detail": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - nunca derrubar o agente por uma ação
+            log.exception("Erro inesperado em %s", action)
+            result = {"type": "result", "id": cid, "ok": False, "detail": f"Erro interno ({type(exc).__name__})."}
+        replies.append(self._remember(cid, result))
+        return replies
+
+    # ------------------------------------------------------------------ ações
+    def _open_project(self, project: str = "default") -> str:
+        key = fold(project)
+        path = self.config.projects.get(key)
+        if path is None:
+            if not self.config.projects:
+                raise AgentError("Nenhum projeto configurado. Edite CONFIG/pc_agent.toml, seção [projects].")
+            raise AgentError(f"Projeto «{project}» não está configurado. Disponíveis: "
+                             + ", ".join(sorted(self.config.projects)) + ".")
+        if not os.path.isdir(path):
+            raise AgentError(f"A pasta do projeto «{project}» não existe: {path}")
+        if self.config.editor:
+            note = self.backend.launch([*self.config.editor, path])
+            return f"Editor iniciado com o projeto «{project}» ({note}). A janela não é verificada."
+        self.backend.open_path(path)
+        return f"Abertura da pasta do projeto «{project}» solicitada ao Windows: {path} (a janela não é verificada)."
+
+    def _open_app(self, app: str) -> str:
+        argv = self.config.apps.get(fold(app))
+        if argv is None:
+            raise AgentError(f"O aplicativo «{app}» não está na lista permitida do PC (CONFIG/pc_agent.toml, [apps]).")
+        return f"Aplicativo «{app}» iniciado: {self.backend.launch(list(argv))}."
+
+    def _find(self, query: str, limit: int = 20, budget: float = 5.0) -> list[str]:
+        tokens = [t for t in fold(query).split() if t]
+        found: list[str] = []
+        deadline = time.monotonic() + budget
+        for root in self.config.search_roots:
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in SKIP_DIRS]
+                for name in filenames:
+                    low = fold(name)
+                    if all(t in low for t in tokens):
+                        found.append(os.path.join(dirpath, name))
+                        if len(found) >= limit:
+                            return found
+                if time.monotonic() > deadline:
+                    return found
+        return found
+
+    def _search_files(self, query: str) -> str:
+        found = self._find(query)
+        if not found:
+            return f"Nenhum arquivo encontrado para «{query}» nas pastas permitidas."
+        return f"{len(found)} arquivo(s) para «{query}»:\n" + "\n".join(found)
+
+    def _open_file(self, file: str) -> str:
+        if os.path.isabs(file):
+            path = file
+            if not _inside(path, self.config.search_roots):
+                raise AgentError("Esse caminho está fora das pastas permitidas.")
+            if not os.path.isfile(path):
+                raise AgentError("Arquivo não encontrado.")
+        else:
+            matches = self._find(file, limit=6)
+            if not matches:
+                raise AgentError(f"Nenhum arquivo encontrado para «{file}».")
+            if len(matches) > 1:
+                raise AgentError(f"{len(matches)} arquivos combinam com «{file}»; seja mais específico:\n"
+                                 + "\n".join(matches))
+            path = matches[0]
+        if os.path.splitext(path)[1].lower() in BLOCKED_EXTENSIONS:
+            raise AgentError("Arquivos executáveis ou de script não são abertos por comando remoto.")
+        self.backend.open_path(path)
+        return f"Abertura do arquivo solicitada ao Windows: {path}"
+
+    def _window(self, op: str) -> str:
+        return _cap(self.backend.window(op)) + "."
+
+    def _close_window(self) -> str:
+        return _cap(self.backend.close_active_window()) + "."
+
+    def _lock_screen(self) -> str:
+        return _cap(self.backend.lock()) + "."
+
+    def _shutdown_pc(self) -> str:
+        return _cap(self.backend.shutdown(SHUTDOWN_DELAY)) + "."
+
+    def _notify(self, text: str) -> str:
+        return _cap(self.backend.notify("JARVIS", text)) + "."
+
+    def _speak(self, text: str) -> str:
+        return _cap(self.backend.speak(text)) + "."
+
+    # -------------------------------------------------------------- conexão real
+    async def run(self, core_url: str, token: str) -> None:
+        """Conecta ao Core com reconexão automática (laço compartilhado em jarvis_protocol.client)."""
+        await serve_forever(self, core_url, token)

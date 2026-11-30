@@ -1,0 +1,3 @@
+# Interface Sexta-Feira (janela nativa com animacoes fluidas e ilha dinamica). Traz o proprio motor de pagina (Chromium).
+# Download grande (~250 MB). Se falhar, o programa abre a janela simples (Tkinter).
+PySide6>=6.8
