@@ -76,6 +76,14 @@ class MainActivity : Activity() {
                 }
             }
 
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest,
+                                             errorResponse: android.webkit.WebResourceResponse) {
+                // Tailscale responde 502 quando a Sexta-Feira do PC está fechada: mesma tela de "PC não respondeu"
+                if (request.isForMainFrame && errorResponse.statusCode >= 500 && isOurPage(request.url)) {
+                    view.loadUrl("file:///android_asset/offline.html")
+                }
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url
                 if (isOurPage(url)) return false
