@@ -10,21 +10,29 @@ import java.util.zip.ZipInputStream
  * Modelo de voz offline (Vosk, português, ~31 MB). É baixado uma vez e fica no armazenamento privado do app.
  * O reconhecimento roda no próprio celular: o áudio não sai do aparelho.
  */
-object VoiceModel {
-    const val NAME = "vosk-model-small-pt-0.3"
-    private val URLS = listOf(
-        "https://alphacephei.com/vosk/models/$NAME.zip",
-        "https://huggingface.co/rhasspy/vosk-models/resolve/main/pt/$NAME.zip",
-    )
+/** Modelo de reconhecimento de locutor (~13 MB): só a voz do dono ativa a Sexta-Feira. */
+object SpeakerModel : VoiceModel(
+    "vosk-model-spk-0.4",
+    listOf("https://alphacephei.com/vosk/models/vosk-model-spk-0.4.zip"),
+    "a74d8f51144484813e16af689bb0f916b7a111e2347f467c4933c1166097b5a7",
+    listOf("final.ext.raw", "mean.vec"),
+)
 
-    /** SHA-256 do arquivo oficial: um download corrompido ou trocado é recusado. */
-    private const val SHA256 = "6e1ce909032e1afa7a88e68a3d628ecafff302bdf195befab308826c395e93b7"
+/** Modelo de fala em português (~31 MB). */
+object SpeechModel : VoiceModel(
+    "vosk-model-small-pt-0.3",
+    listOf("https://alphacephei.com/vosk/models/vosk-model-small-pt-0.3.zip",
+        "https://huggingface.co/rhasspy/vosk-models/resolve/main/pt/vosk-model-small-pt-0.3.zip"),
+    "6e1ce909032e1afa7a88e68a3d628ecafff302bdf195befab308826c395e93b7",
+    listOf("final.mdl", "ivector"),
+)
+
+open class VoiceModel(val NAME: String, private val URLS: List<String>, private val SHA256: String,
+                      private val required: List<String>) {
 
     fun dir(ctx: Context) = File(ctx.filesDir, NAME)
 
-    fun ready(ctx: Context): Boolean = dir(ctx).let { d ->
-        (File(d, "final.mdl").isFile || File(d, "am/final.mdl").isFile) && File(d, "ivector").exists()
-    }
+    fun ready(ctx: Context): Boolean = required.all { File(dir(ctx), it).exists() }
 
     /** Baixa e extrai se ainda não existir. [progress] recebe 0..100. Lança exceção com mensagem em português. */
     fun ensure(ctx: Context, progress: (Int) -> Unit): File {

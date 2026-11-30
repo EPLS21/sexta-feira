@@ -31,7 +31,12 @@ class Store(context: Context) {
         get() = p.getString("wake_cfg", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
         set(v) = p.edit().putString("wake_cfg", v?.toString()).apply()
 
-    fun forget() = p.edit().remove("base").remove("token").remove("name").remove("wake_cfg")
+    /** Últimos ajustes de "só a minha voz" vindos do PC (para valer com o PC desligado). */
+    var voiceCheck: JSONObject?
+        get() = p.getString("voice_check", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+        set(v) = p.edit().putString("voice_check", v?.toString()).apply()
+
+    fun forget() = p.edit().remove("base").remove("token").remove("name").remove("wake_cfg").remove("voice_check")
         .putBoolean("wake_word", false).putBoolean("relay", false).apply()
 
     val paired: Boolean get() = base != null && token != null
@@ -47,6 +52,27 @@ class CoreApi(private val store: Store) {
     fun registerRelay(address: String, port: Int): JSONObject =
         call("POST", "/api/device/relay", JSONObject().put("address", address).put("port", port))
     fun unregisterRelay(): JSONObject = call("DELETE", "/api/device/relay")
+    fun settings(): JSONObject = call("GET", "/api/settings")
+    fun sendVoiceprint(vectors: List<List<Double>>): JSONObject =
+        call("POST", "/api/settings/voiceprint", JSONObject().put("vectors", JSONArray(vectors.map { JSONArray(it) })))
+
+    /** Áudio WAV com a voz escolhida no PC (a mesma do PC). */
+    fun voiceAudio(text: String): ByteArray {
+        val base = store.base ?: throw CoreError("Sem PC.")
+        val c = URL("$base/api/tts").openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"
+            c.connectTimeout = 4000; c.readTimeout = 15000
+            c.doOutput = true
+            c.setRequestProperty("Authorization", "Bearer ${store.token}")
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(JSONObject().put("text", text).toString().toByteArray()) }
+            if (c.responseCode != 200) throw CoreError("O PC não gerou a voz (${c.responseCode}).", c.responseCode)
+            val bytes = c.inputStream.use { it.readBytes() }
+            if (bytes.size > 20_000_000) throw CoreError("Áudio grande demais.")
+            return bytes
+        } finally { c.disconnect() }
+    }
 
     fun alive(timeoutMs: Int = 4000): Boolean = runCatching {
         val c = URL((store.base ?: return false) + "/health").openConnection() as HttpURLConnection

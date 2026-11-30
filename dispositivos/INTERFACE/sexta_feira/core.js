@@ -104,28 +104,43 @@ class Link extends Emitter {
   received(m) { this.emit(m.type, m); }
 }
 
+// REST com a chave (painel) ou o token do aparelho (celular): ajustes e voz são compartilhados.
+async function rest(token, method, path, body, raw = false) {
+  let res;
+  try {
+    res = await fetch(path, {
+      method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch { throw new Error("Sem conexão com o PC."); }
+  if (raw && res.ok) return res.blob();
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `O PC respondeu com erro ${res.status}.`);
+  return data;
+}
+
+const sharedApi = {
+  saveSettings(changes) { return this.api("POST", "/api/settings", changes); },
+  settings() { return this.api("GET", "/api/settings"); },
+  forgetVoice() { return this.api("DELETE", "/api/settings/voiceprint"); },
+  sendVoiceprint(vectors) { return this.api("POST", "/api/settings/voiceprint", { vectors }); },
+  /** WAV com a voz escolhida no PC (igual no PC e no celular). */
+  voiceAudio(text, opts = {}) { return rest(this.authToken(), "POST", "/api/tts", { text, ...opts }, true); },
+};
+
 // ------------------------------------------------------------------ PC (administrador)
 export class PanelLink extends Link {
   constructor(token) { super(); this.token = token; }
+  authToken() { return this.token; }
   makeSocket() { return new WebSocket(wsUrl("/ws/panel"), ["jarvis.auth.v1", "jarvis.key." + this.token]); }
-  async api(method, path, body) {
-    let res;
-    try {
-      res = await fetch(path, {
-        method, headers: { Authorization: "Bearer " + this.token, "Content-Type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-    } catch { throw new Error("Sem conexão com o núcleo."); }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `O núcleo respondeu com erro ${res.status}.`);
-    return data;
-  }
+  api(method, path, body) { return rest(this.token, method, path, body); }
   async refresh() { this.emit("state", await this.api("GET", "/api/state")); }
   submit(text, target) { return this.api("POST", "/api/commands", target ? { text, target } : { text }); }
   decide(id, approve) { return this.api("POST", `/api/commands/${id}/confirm`, { approve }); }
   cancel(id) { return this.api("POST", `/api/commands/${id}/cancel`, {}); }
   pairing() { return this.api("POST", "/api/pairing", {}); }
   remote() { return this.api("GET", "/api/remote"); }
+  enroll() { return this.api("POST", "/api/voice/enroll", {}); }
   enableRemote() { return this.api("POST", "/api/remote/enable", {}); }
   mic(on) { return this.api("POST", "/api/voice/mic", { on }); }
   emergency(on) { return this.api("POST", on ? "/api/emergency" : "/api/emergency/clear", {}); }
@@ -162,6 +177,8 @@ export class PhoneLink extends Link {
   constructor(creds) {
     super(); this.creds = creds; this.done = new Map(); this.keyP = null; this.halted = false; this.pending = new Map();
   }
+  authToken() { return this.creds.token; }
+  api(method, path, body) { return rest(this.creds.token, method, path, body); }
   static saved() { return store(CRED_KEY); }
   static forget() { store(CRED_KEY, null); }
   static async pair(code, name) {
@@ -227,7 +244,29 @@ export class PhoneLink extends Link {
   }
 }
 
-export function speak(text, lang = "pt-BR") {
+// Voz do PC: quando disponível, o celular toca o áudio gerado no PC (mesma voz e velocidade dos Ajustes).
+let pcVoice = null;
+export function usePcVoice(fn) { pcVoice = fn; }
+let playing = null;
+async function speakWithPc(text) {
+  const blob = await pcVoice(text);
+  const url = URL.createObjectURL(blob);
+  const audio = new Audio(url);
+  if (playing) { try { playing.pause(); } catch { /* já parou */ } }
+  playing = audio;
+  audio.onended = () => URL.revokeObjectURL(url);
+  await audio.play();
+  return `Falando no celular: ${text}`;
+}
+
+export async function speak(text, lang = "pt-BR") {
+  if (pcVoice) {
+    try { return await speakWithPc(text); } catch { /* PC sem voz ou fora do ar: usa a voz do celular */ }
+  }
+  return speakLocal(text, lang);
+}
+
+function speakLocal(text, lang) {
   const app = nativeApp();
   if (app) {
     return new Promise((resolve, reject) => {
@@ -285,3 +324,6 @@ export function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 export const prefersReducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+Object.assign(PanelLink.prototype, sharedApi);
+Object.assign(PhoneLink.prototype, sharedApi);

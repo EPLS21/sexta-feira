@@ -46,6 +46,8 @@ class DeviceCenter:
         self.ai_online: bool | None = None
         self._requests: dict[str, list[float]] = {}
         self.controllers: set[str] = set()  # aparelhos com a interface aberta (recebem o estado ao vivo)
+        self.voices: list[dict] = []        # vozes do Windows (preenchidas pelo app quando há TTS)
+        self.tts_available = False
         row = db.one("SELECT value FROM kv WHERE key='panic'")
         self.panic = bool(row and row["value"] == "1")
 
@@ -328,6 +330,9 @@ class DeviceCenter:
                 self.controllers.add(dev["id"])
             if dev["kind"] == "windows" and "wake_macs" in msg:
                 self._store_wake_macs(dev, msg.get("wake_macs"))
+            msg_settings = self.device_settings_message()
+            if msg_settings["voice"] or msg_settings["rate"]:   # o agente já começa com a voz padrão
+                await self.hub.send_device(dev["id"], msg_settings)
             await self.broadcast()
             await self.deliver_pending(dev["id"])
         elif kind == "ack" and cid:
@@ -469,6 +474,104 @@ class DeviceCenter:
         return {"id": cmd["id"], "status": cmd["status"], "summary": cmd["summary"],
                 "target_name": cmd["target_name"], "detail": detail}
 
+    # ------------------------------------------------------ ajustes compartilhados (PC + celulares)
+    # Mudou no celular, muda no PC (e vice-versa). "Animações reduzidas" fica em cada aparelho.
+    STRICTNESS = {"baixo": 0.52, "medio": 0.60, "alto": 0.68}   # medido com 8 vozes (ver testes)
+    DEFAULT_PREFS = {"call_name": "", "voice": "", "rate": 0, "only_my_voice": False, "strictness": "medio"}
+
+    def prefs(self) -> dict:
+        data = json.loads(self._kv_get("prefs") or "{}")
+        out = {**self.DEFAULT_PREFS, **{k: v for k, v in data.items() if k in self.DEFAULT_PREFS}}
+        out["prints"] = data.get("prints", {}) if isinstance(data.get("prints"), dict) else {}
+        return out
+
+    def _save_prefs(self, p: dict) -> None:
+        self._kv_set("prefs", json.dumps(p))
+
+    def update_prefs(self, changes: object, by: str) -> dict:
+        if not isinstance(changes, dict):
+            raise ValueError("Ajustes inválidos.")
+        p = self.prefs()
+        for key, value in changes.items():
+            if key == "call_name":
+                value = " ".join(str(value).split())[:30]
+                if any(ord(ch) < 32 for ch in value):
+                    raise ValueError("Nome inválido.")
+            elif key == "voice":
+                value = str(value)[:80]
+                names = {v["name"] for v in self.voices}
+                if value and names and value not in names:
+                    raise ValueError("Essa voz não está instalada no PC.")
+            elif key == "rate":
+                if not isinstance(value, int) or isinstance(value, bool) or not -5 <= value <= 5:
+                    raise ValueError("Velocidade vai de -5 a 5.")
+            elif key == "only_my_voice":
+                value = bool(value)
+                if value and not p["prints"]:
+                    raise ValueError("Grave a sua voz primeiro.")
+            elif key == "strictness":
+                if value not in self.STRICTNESS:
+                    raise ValueError("Rigor inválido.")
+            else:
+                raise ValueError(f"Ajuste desconhecido: {key}.")
+            p[key] = value
+        self._save_prefs(p)
+        self.log("settings", f"Ajustes alterados ({', '.join(changes)}) por {by}.")
+        return self.public_prefs()
+
+    @staticmethod
+    def _unit(vec: list[float]) -> list[float]:
+        norm = sum(x * x for x in vec) ** 0.5
+        return [x / norm for x in vec] if norm > 0 else vec
+
+    def set_voiceprint(self, key: str, name: str, vectors: object) -> dict:
+        """Grava a voz do dono: média (normalizada) dos vetores de locutor das frases gravadas."""
+        if not isinstance(vectors, list) or not 3 <= len(vectors) <= 12:
+            raise ValueError("Grave de 3 a 12 frases.")
+        dims = {len(v) for v in vectors if isinstance(v, list)}
+        if len(dims) != 1 or not 32 <= next(iter(dims)) <= 1024:
+            raise ValueError("Gravação inválida.")
+        try:
+            units = [self._unit([float(x) for x in v]) for v in vectors]
+        except (TypeError, ValueError):
+            raise ValueError("Gravação inválida.") from None
+        mean = self._unit([sum(col) / len(units) for col in zip(*units)])
+        p = self.prefs()
+        p["prints"][key] = {"vec": [round(x, 6) for x in mean], "n": len(units), "name": name[:40],
+                            "at": self.now()}
+        self._save_prefs(p)
+        self.log("settings", f"Voz do dono gravada em {name}.")
+        return self.public_prefs()
+
+    def clear_voiceprints(self) -> dict:
+        p = self.prefs()
+        p["prints"], p["only_my_voice"] = {}, False
+        self._save_prefs(p)
+        self.log("settings", "Voz do dono apagada.", level="warning")
+        return self.public_prefs()
+
+    def voice_check(self, key: str) -> dict:
+        """O que o ouvinte (PC ou celular) precisa para conferir se é a voz do dono."""
+        p = self.prefs()
+        prints = p["prints"]
+        mine = prints.get(key) or (max(prints.values(), key=lambda x: x.get("at", 0)) if prints else None)
+        return {"only_my_voice": bool(p["only_my_voice"] and mine), "threshold": self.STRICTNESS[p["strictness"]],
+                "print": mine["vec"] if mine else None, "voice": p["voice"], "rate": p["rate"]}
+
+    def device_settings_message(self) -> dict:
+        p = self.prefs()
+        return {"type": "settings", "voice": p["voice"], "rate": p["rate"]}
+
+    async def prefs_changed(self) -> None:
+        await self.hub.broadcast_devices(self.device_settings_message())
+        await self.broadcast()
+
+    def public_prefs(self) -> dict:
+        p = self.prefs()
+        prints = [{"key": k, "name": v.get("name", k), "n": v.get("n", 0)} for k, v in p["prints"].items()]
+        return {**{k: p[k] for k in self.DEFAULT_PREFS}, "prints": prints, "voices": self.voices,
+                "tts": self.tts_available}
+
     # ---------------------------------------------------------------- emergência
     async def emergency(self) -> dict:
         self.panic = True
@@ -497,7 +600,7 @@ class DeviceCenter:
 
     def state(self) -> dict:
         self.expire_stale()
-        return {"type": "state", "server_time": self.now(), "panic": self.panic,
+        return {"type": "state", "server_time": self.now(), "panic": self.panic, "settings": self.public_prefs(),
                 "devices": self.list_devices(), "commands": self.recent_commands(40), "ai": self.ai_status(),
                 "actions": {k: actions_for_kind(k) for k in KINDS}}
 

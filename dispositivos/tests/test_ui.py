@@ -328,3 +328,28 @@ def test_pc_removes_offline_device_with_two_taps(server, browser):
     btn.wait_for(state="detached", timeout=8000)
     assert all(d["id"] != old["device_id"] for d in c.state()["devices"])
     assert errors == []
+
+
+def test_settings_page_is_shared_and_voice_controls_appear(server, browser):
+    page, errors = _page(browser)
+    page.goto(f"{server['base']}/app/#token={TOKEN}")
+    page.locator("#chipCore.ok").wait_for(timeout=8000)
+    page.click(".nav[data-page='settings']")
+    page.fill("#nameInput", "Everton")
+    page.wait_for_timeout(1200)
+    assert CoreClient(server["base"], TOKEN)._call("GET", "/api/settings")["call_name"] == "Everton"
+    assert page.locator("#hello").text_content().endswith("Everton.")
+    # sem vozes do Windows (servidor de teste no Linux) a caixa de voz fica escondida
+    assert not page.locator("#voiceBox").is_visible()
+    # "só a minha voz" sem gravação: recusa e desmarca
+    page.click("#ownerInput")
+    page.wait_for_timeout(500)
+    assert not page.locator("#ownerInput").is_checked()
+    assert page.locator("#enrollBtn").is_visible()
+    # mudança feita pelo celular aparece no PC sozinha
+    CoreClient(server["base"], TOKEN)._call("POST", "/api/settings", {"strictness": "alto"})
+    page.locator("#strictInput").evaluate("e => e.blur()")
+    page.wait_for_timeout(800)
+    assert page.locator("#strictInput").input_value() == "alto"
+    CoreClient(server["base"], TOKEN)._call("POST", "/api/settings", {"call_name": "", "strictness": "medio"})
+    assert [e for e in errors if "400" not in e] == []   # o 400 é a recusa esperada (sem gravação)

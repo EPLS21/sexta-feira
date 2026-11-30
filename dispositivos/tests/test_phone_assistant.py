@@ -68,3 +68,19 @@ def test_agent_hello_carries_the_macs():
         def wake_macs(self): raise RuntimeError("sem powershell")
     agent._macs, agent.backend = None, Broken()
     assert "wake_macs" not in agent.hello()
+
+
+def test_agent_speaks_with_the_chosen_voice():
+    from jarvis_windows.agent import DeviceAgent
+
+    class B:
+        def __init__(self): self.calls = []
+        def speak(self, text, voice="", rate=0):
+            self.calls.append((text, voice, rate)); return "fala concluída"
+    agent = DeviceAgent.__new__(DeviceAgent)
+    agent.backend, agent.voice, agent.rate, agent.halted = B(), "", 0, False
+    agent.handle_message({"type": "settings", "voice": "Microsoft Daniel", "rate": 3})
+    agent._speak("oi")
+    assert agent.backend.calls[-1] == ("oi", "Microsoft Daniel", 6)
+    agent.handle_message({"type": "settings", "voice": 5, "rate": 99})
+    assert agent.voice == "" and agent.rate == 0

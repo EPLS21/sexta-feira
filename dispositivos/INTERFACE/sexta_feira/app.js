@@ -1,7 +1,7 @@
 // Sexta-Feira — interface única: janela do PC (/app/) e app do celular (/m/).
 import {
   PanelLink, PhoneLink, STATUS, STATUS_TONE, readHash, clearHash, guessPhoneName, phoneModel, nativeApp, onNative,
-  speak, clock, ago, greeting, escapeHtml as esc, prefersReducedMotion,
+  speak, usePcVoice, clock, ago, greeting, escapeHtml as esc, prefersReducedMotion,
 } from "./core.js";
 import { Orb } from "./orb.js";
 
@@ -58,7 +58,7 @@ function toast(text, tone = "") {
 }
 
 // ------------------------------------------------------------------ estado -> tela
-const name = () => (prefs.name || "").trim() || "senhor";
+const name = () => ((state.settings && state.settings.call_name) || prefs.name || "").trim() || "senhor";
 function setLine(text, tone = "") {
   const el = $("#stateLine");
   el.textContent = text;
@@ -210,7 +210,7 @@ function idleOrb() {
 function onState(s) {
   state = s;
   noticeChanges();
-  chips(); renderDevices(); renderTargets(); renderHistory();
+  chips(); renderDevices(); renderTargets(); renderHistory(); renderSettings();
   const halt = $("#haltBtn");
   halt.setAttribute("aria-pressed", String(!!state.panic));
   $("#haltLabel").textContent = state.panic ? "Liberar" : "Parar tudo";
@@ -300,7 +300,13 @@ function heard(text) {
 function onVoice(m) {
   if (m.kind === "listening") setListening(true);
   else if (m.kind === "partial") { heard(m.text); orb.voice(0.9); }
-  else if (m.kind === "armed") setLine("Pode falar, estou ouvindo.", "listening");
+  else if (m.kind === "armed") { setLine(`Às suas ordens, ${name()}.`, "listening"); orb.setState("listening"); }
+  else if (m.kind === "not_owner") { heard(m.text); setLine("Não reconheci a sua voz: ignorei.", ""); }
+  else if (m.kind === "enroll") {
+    const box = $("#ownerNote");
+    if (m.text === "done") { delete box.dataset.busy; box.textContent = "Pronto! Sua voz foi gravada."; toast("Sua voz foi gravada.", "ok"); }
+    else { const [n, prompt] = m.text.split("|"); box.dataset.busy = "1"; box.textContent = `Diga: “${prompt}” (${n})`; }
+  }
   else if (m.kind === "command") { heard(m.text); setLine("Entendendo o pedido…"); orb.setState("thinking"); }
   else if (m.kind === "cancelled") { heard(""); setLine("Cancelado."); }
   else if (m.kind === "error") { setListening(false); toast(m.text, "bad"); setLine(m.text, "bad"); }
@@ -394,9 +400,90 @@ async function makeQr() {
   } catch (err) { toast(err.message, "bad"); }
 }
 
-// ------------------------------------------------------------------ ajustes
+// ------------------------------------------------------------------ ajustes (compartilhados pelo PC)
+const settingsNow = () => state.settings || {};
+async function saveShared(changes, revert) {
+  try { await link.saveSettings(changes); if (MODE === "pc") link.refresh().catch(() => {}); }
+  catch (err) { toast(err.message, "bad"); if (revert) revert(); }
+}
+let nameT = 0;
 $("#nameInput").value = prefs.name || "";
-$("#nameInput").addEventListener("input", (e) => { prefs.name = e.target.value; savePrefs(); renderHello(); });
+$("#nameInput").addEventListener("input", (e) => {
+  prefs.name = e.target.value; savePrefs(); renderHello();
+  clearTimeout(nameT);
+  nameT = setTimeout(() => saveShared({ call_name: e.target.value.trim() }), 600);
+});
+$("#voiceSelect").addEventListener("change", (e) => saveShared({ voice: e.target.value }));
+$("#rateInput").addEventListener("input", (e) => { $("#rateOut").textContent = e.target.value; });
+$("#rateInput").addEventListener("change", (e) => saveShared({ rate: Number(e.target.value) }));
+$("#voiceTest").addEventListener("click", async () => {
+  const text = `Olá, ${name()}. Eu sou a Sexta-Feira.`;
+  try {
+    const blob = await link.voiceAudio(text, { voice: $("#voiceSelect").value, rate: Number($("#rateInput").value) });
+    const url = URL.createObjectURL(blob);
+    const a = new Audio(url); a.onended = () => URL.revokeObjectURL(url); await a.play();
+  } catch (err) { toast(err.message, "bad"); }
+});
+$("#ownerInput").addEventListener("change", (e) => {
+  const on = e.target.checked;
+  saveShared({ only_my_voice: on }, () => { e.target.checked = !on; });
+});
+$("#strictInput").addEventListener("change", (e) => saveShared({ strictness: e.target.value }));
+$("#forgetVoiceBtn").addEventListener("click", async () => {
+  const b = $("#forgetVoiceBtn");
+  if (b.dataset.armed !== "1") {
+    b.dataset.armed = "1"; b.textContent = "Toque de novo para apagar";
+    setTimeout(() => { b.dataset.armed = ""; b.textContent = "Apagar gravação"; }, 4000);
+    return;
+  }
+  b.dataset.armed = ""; b.textContent = "Apagar gravação";
+  try { await link.forgetVoice(); toast("Gravação da sua voz apagada.", "ok"); } catch (err) { toast(err.message, "bad"); }
+});
+$("#enrollBtn").addEventListener("click", async () => {
+  const app = nativeApp();
+  if (MODE === "phone") {
+    if (app && typeof app.enrollVoice === "function") { app.enrollVoice(); $("#ownerNote").textContent = "Preparando o microfone…"; }
+    return;
+  }
+  try { const r = await link.enroll(); $("#ownerNote").textContent = r.message; if (!r.ok) toast(r.message, "bad"); }
+  catch (err) { toast(err.message, "bad"); }
+});
+onNative((ev) => { if (ev.type === "enroll" && ev.text) $("#ownerNote").textContent = ev.text; });
+
+let pcVoiceOn = false;
+function renderSettings() {
+  const st = settingsNow();
+  const focus = document.activeElement;
+  if (st.call_name !== undefined && focus !== $("#nameInput")) $("#nameInput").value = st.call_name || prefs.name || "";
+  renderHello();
+  const voices = st.voices || [];
+  const sel = $("#voiceSelect");
+  if (focus !== sel) {
+    sel.innerHTML = `<option value="">Automática (português)</option>` + voices.map((v) =>
+      `<option value="${esc(v.name)}">${esc(v.name)}${v.lang ? ` · ${esc(v.lang)}` : ""}</option>`).join("");
+    sel.value = st.voice || "";
+  }
+  $("#voiceBox").hidden = !st.tts;
+  $("#voiceNote").textContent = st.tts ? "Vozes instaladas no Windows do PC. O celular toca a mesma voz." : "";
+  if (focus !== $("#rateInput")) { $("#rateInput").value = st.rate || 0; $("#rateOut").textContent = String(st.rate || 0); }
+  $("#ownerInput").checked = !!st.only_my_voice;
+  if (focus !== $("#strictInput")) $("#strictInput").value = st.strictness || "medio";
+  const prints = st.prints || [];
+  const where = prints.map((p) => p.name).join(" e ");
+  if (!$("#ownerNote").dataset.busy) {
+    $("#ownerNote").textContent = prints.length ? `Sua voz está gravada (${where}).`
+      : "Grave sua voz para a Sexta-Feira só atender você.";
+  }
+  $("#forgetVoiceBtn").hidden = !prints.length;
+  const canEnroll = MODE === "pc" || (nativeApp() && typeof nativeApp().enrollVoice === "function");
+  $("#enrollBtn").hidden = !canEnroll;
+  $("#enrollBtn").textContent = prints.length ? "Gravar de novo" : "Gravar minha voz";
+  // celular: falar com a voz do PC
+  if (MODE === "phone" && !!st.tts !== pcVoiceOn) {
+    pcVoiceOn = !!st.tts;
+    usePcVoice(pcVoiceOn ? (t) => link.voiceAudio(t) : null);
+  }
+}
 $("#motionInput").checked = !!prefs.reduced;
 $("#motionInput").addEventListener("change", (e) => {
   prefs.reduced = e.target.checked; savePrefs();
