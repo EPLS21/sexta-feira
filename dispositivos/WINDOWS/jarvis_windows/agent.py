@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 import tomllib
 from collections import OrderedDict
@@ -30,8 +31,32 @@ BLOCKED_EXTENSIONS = {".exe", ".bat", ".cmd", ".com", ".msi", ".ps1", ".vbs", ".
                       ".scr", ".lnk", ".reg", ".hta", ".jar", ".dll", ".cpl", ".pif", ".msc"}
 SKIP_DIRS = {"node_modules", "$recycle.bin", "system volume information", "appdata", "windows", "program files",
              "program files (x86)", "__pycache__"}
-DEFAULT_APPS = {"bloco de notas": ["notepad.exe"], "notepad": ["notepad.exe"], "calculadora": ["calc.exe"],
-                "explorador": ["explorer.exe"], "explorer": ["explorer.exe"], "paint": ["mspaint.exe"]}
+DEFAULT_APPS = {
+    "bloco de notas": ["notepad.exe"], "notepad": ["notepad.exe"], "notas": ["notepad.exe"],
+    "calculadora": ["calc.exe"],
+    "explorador": ["explorer.exe"], "explorer": ["explorer.exe"], "explorador de arquivos": ["explorer.exe"],
+    "gerenciador de arquivos": ["explorer.exe"], "arquivos": ["explorer.exe"], "windows explorer": ["explorer.exe"],
+    "paint": ["mspaint.exe"],
+    "configuracoes": ["explorer.exe", "ms-settings:"], "configuracoes do windows": ["explorer.exe", "ms-settings:"],
+    "gerenciador de tarefas": ["taskmgr.exe"],
+}
+# programas que abrem com um nome e rodam com outro (para "feche a calculadora" achar a janela)
+PROCESS_ALIASES = {"calc.exe": ["calculatorapp.exe", "calc.exe"], "mspaint.exe": ["mspaint.exe", "paintapp.exe"],
+                   "explorer.exe": ["explorer.exe"]}
+_FILLER = re.compile(r"^(?:(?:o|a|os|as|meu|minha|aplicativo|app|programa|do|da|de)\s+)+")
+
+
+def match_app(name: str, apps: dict[str, list[str]]) -> tuple[str, list[str]] | None:
+    """Acha o app na lista permitida aceitando variações ('o explorador de arquivos', 'Bloco de Notas')."""
+    key = _FILLER.sub("", fold(name)).strip()
+    if key in apps:
+        return key, apps[key]
+    hits = [k for k in apps if k in key or key in k]
+    targets = {tuple(apps[k]) for k in hits}
+    if len(targets) == 1:  # vários nomes, mas todos levam ao mesmo programa
+        k = hits[0]
+        return k, apps[k]
+    return None
 SHUTDOWN_DELAY = 60
 
 
@@ -94,6 +119,7 @@ class DeviceAgent:
         self._handlers = {
             "open_project": self._open_project, "open_app": self._open_app, "search_files": self._search_files,
             "open_file": self._open_file, "window": self._window, "close_window": self._close_window,
+            "close_all_windows": self._close_all_windows, "close_app": self._close_app,
             "lock_screen": self._lock_screen, "shutdown_pc": self._shutdown_pc, "notify": self._notify,
             "speak": self._speak,
         }
@@ -180,10 +206,35 @@ class DeviceAgent:
         return f"Abertura da pasta do projeto «{project}» solicitada ao Windows: {path} (a janela não é verificada)."
 
     def _open_app(self, app: str) -> str:
-        argv = self.config.apps.get(fold(app))
-        if argv is None:
+        found = match_app(app, self.config.apps)
+        if found is None:
             raise AgentError(f"O aplicativo «{app}» não está na lista permitida do PC (CONFIG/pc_agent.toml, [apps]).")
-        return f"Aplicativo «{app}» iniciado: {self.backend.launch(list(argv))}."
+        return f"Aplicativo «{app}» iniciado: {self.backend.launch(list(found[1]))}."
+
+    def _close_app(self, app: str) -> str:
+        found = match_app(app, self.config.apps)
+        if found is not None:
+            exe = os.path.basename(found[1][0]).lower()
+            if found[1][1:] and exe == "explorer.exe":
+                raise AgentError(f"«{app}» não pode ser fechado por comando.")
+            names = PROCESS_ALIASES.get(exe, [exe])
+        else:  # fechar é seguro (o programa ainda pergunta se quer salvar): aceita o nome do programa, ex.: "brave"
+            simple = re.sub(r"[^a-z0-9]", "", _FILLER.sub("", fold(app)))
+            if not simple:
+                raise AgentError("Diga qual aplicativo fechar.")
+            names = [simple + ".exe"]
+        closed = self.backend.close_windows(names)
+        if not closed:
+            raise AgentError(f"Nenhuma janela de «{app}» está aberta.")
+        return f"Pedido de fechamento enviado a {len(closed)} janela(s) de «{app}»: " + ", ".join(closed[:6]) + "."
+
+    def _close_all_windows(self) -> str:
+        closed = self.backend.close_windows(None)
+        if not closed:
+            return "Nenhuma janela aberta para fechar."
+        more = f" e mais {len(closed) - 8}" if len(closed) > 8 else ""
+        return (f"Pedido de fechamento enviado a {len(closed)} janela(s): " + ", ".join(closed[:8]) + more
+                + ". Programas com algo não salvo vão perguntar antes de fechar.")
 
     def _find(self, query: str, limit: int = 20, budget: float = 5.0) -> list[str]:
         tokens = [t for t in fold(query).split() if t]

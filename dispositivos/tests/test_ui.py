@@ -83,7 +83,7 @@ def _page(browser, w=1440, h=900):
 def test_pc_window_shows_live_state_without_errors(server, browser):
     page, errors = _page(browser)
     page.goto(f"{server['base']}/app/#token={TOKEN}")
-    page.wait_for_function("document.querySelector('#chipCore').classList.contains('ok')", timeout=8000)
+    page.locator("#chipCore.ok").wait_for(timeout=8000)
     assert "#token" not in page.url  # a chave sai da barra de endereço
     assert page.locator("#miniDevices li").count() == 2
     page.click(".nav[data-page='history']")
@@ -242,9 +242,9 @@ def _native_phone(server, browser):
 
 def test_app_microphone_sends_the_spoken_request_to_the_pc(server, browser):
     page, errors, sent = _native_phone(server, browser)
-    page.wait_for_function("document.querySelector('#chipCore').classList.contains('ok')", timeout=8000)
+    page.locator("#chipCore.ok").wait_for(timeout=8000)
     page.click("#micBtn")
-    page.wait_for_function("document.querySelector('#stateLine').textContent.includes('Enviado')", timeout=8000)
+    page.locator("#stateLine", has_text="Enviado").wait_for(timeout=8000)
     reqs = [m for m in sent if m["type"] == "request"]
     assert reqs and reqs[0]["text"] == "abra o bloco de notas no computador"  # sem o "Sexta-Feira,"
     assert ["listen"] in page.evaluate("window.__calls")
@@ -278,4 +278,27 @@ def test_app_without_pairing_offers_the_qr_scanner(server, browser):
     assert btn.is_visible() and btn.inner_text() == "Ler QR Code do PC"
     btn.click()
     assert ["scan"] in page.evaluate("window.__calls")
+    assert errors == []
+
+
+def test_pc_removes_offline_device_with_two_taps(server, browser):
+    """O botão Remover só aparece em aparelhos offline e precisa de um segundo toque."""
+    import urllib.request
+    c = CoreClient(server["base"], TOKEN)
+    req = urllib.request.Request(server["base"] + "/api/pair", method="POST",
+                                 headers={"Content-Type": "application/json"},
+                                 data=json.dumps({"code": c.pairing()["code"], "name": "Celular antigo",
+                                                  "kind": "android", "capabilities": actions_for_kind("android")}).encode())
+    old = json.loads(urllib.request.urlopen(req).read())
+    page, errors = _page(browser)
+    page.goto(f"{server['base']}/app/#token={TOKEN}")
+    page.locator("#chipCore.ok").wait_for(timeout=8000)
+    page.click(".nav[data-page='devices']")
+    btn = page.locator(f"[data-remove='{old['device_id']}']")
+    btn.click()
+    assert "de novo" in btn.inner_text()
+    assert any(d["id"] == old["device_id"] for d in c.state()["devices"])  # o 1º toque não remove
+    btn.click()
+    btn.wait_for(state="detached", timeout=8000)
+    assert all(d["id"] != old["device_id"] for d in c.state()["devices"])
     assert errors == []

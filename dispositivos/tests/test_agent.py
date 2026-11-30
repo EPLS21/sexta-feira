@@ -41,6 +41,14 @@ class FakeBackend:
         self.calls.append(("close_active_window",))
         return "pedido de fechamento enviado"
 
+    open_windows = [("Sem título - Bloco de Notas", "notepad.exe"), ("Downloads", "explorer.exe"),
+                    ("YouTube - Brave", "brave.exe"), ("Calculadora", "calculatorapp.exe")]
+
+    def close_windows(self, exe_names):
+        self.calls.append(("close_windows", None if exe_names is None else sorted(exe_names)))
+        wanted = None if exe_names is None else {n.lower() for n in exe_names}
+        return [t for t, exe in self.open_windows if wanted is None or exe in wanted]
+
     def lock(self):
         self.calls.append(("lock",))
         return "tela bloqueada"
@@ -289,7 +297,8 @@ def test_unexpected_exception_does_not_crash_agent(config):
 
 def test_agent_declares_only_windows_actions(agent):
     assert set(agent.capabilities) == {"open_project", "open_app", "search_files", "open_file", "window",
-                                       "close_window", "lock_screen", "shutdown_pc", "notify", "speak"}
+                                       "close_window", "close_app", "close_all_windows", "lock_screen", "shutdown_pc",
+                                       "notify", "speak"}
 
 
 # ------------------------------------------------------------------------------ configuração
@@ -432,3 +441,58 @@ def test_do_pair_stores_credentials_and_refuses_overwrite(client, admin, tmp_pat
         do_pair("http://core", code, "Meu PC", tmp_path, post=post)
     with pytest.raises(SystemExit, match="recusado"):  # código já usado
         do_pair("http://core", code, "Meu PC", tmp_path, post=post, force=True)
+
+
+
+# ------------------------------------------------------------------ nomes de apps e fechar (pedidos reais do POCO F7)
+def test_app_names_accept_natural_variations():
+    from jarvis_windows.agent import DEFAULT_APPS, match_app
+    for said in ("explorador de arquivos", "Explorador de Arquivos", "o explorador", "gerenciador de arquivos",
+                 "meus arquivos", "Windows Explorer"):
+        assert match_app(said, DEFAULT_APPS)[1] == ["explorer.exe"], said
+    assert match_app("o bloco de notas", DEFAULT_APPS)[1] == ["notepad.exe"]
+    assert match_app("aplicativo calculadora", DEFAULT_APPS)[1] == ["calc.exe"]
+    assert match_app("gerenciador de tarefas", DEFAULT_APPS)[1] == ["taskmgr.exe"]
+    assert match_app("photoshop", DEFAULT_APPS) is None
+
+
+def test_open_file_explorer_by_its_full_name():
+    backend = FakeBackend()
+    agent = DeviceAgent("pc", TOKEN, AgentConfig(), backend=backend, clock=Clock(1_700_000_000.0))
+    r = last(agent.handle_message(signed("open_app", {"app": "explorador de arquivos"})))
+    assert r["ok"] is True and backend.calls == [("launch", ["explorer.exe"])]
+
+
+def test_close_app_by_allowlisted_name_and_by_program_name():
+    backend = FakeBackend()
+    agent = DeviceAgent("pc", TOKEN, AgentConfig(), backend=backend, clock=Clock(1_700_000_000.0))
+    r = last(agent.handle_message(signed("close_app", {"app": "a calculadora"}, cid="a")))
+    assert r["ok"] and backend.calls[-1] == ("close_windows", ["calc.exe", "calculatorapp.exe"]) and "Calculadora" in r["detail"]
+    r = last(agent.handle_message(signed("close_app", {"app": "o Brave"}, cid="b")))
+    assert r["ok"] and backend.calls[-1] == ("close_windows", ["brave.exe"]) and "YouTube - Brave" in r["detail"]
+    r = last(agent.handle_message(signed("close_app", {"app": "spotify"}, cid="c")))
+    assert r["ok"] is False and "Nenhuma janela" in r["detail"]
+
+
+def test_close_all_windows_reports_what_was_asked_to_close(agent, backend):
+    r = last(agent.handle_message(signed("close_all_windows")))
+    assert r["ok"] and backend.calls == [("close_windows", None)]
+    assert "4 janela(s)" in r["detail"] and "não salvo" in r["detail"]
+
+
+def test_end_to_end_close_everything_from_the_phone_needs_confirmation(client, admin, fleet, config, backend, clock):
+    """«Fechar todas as páginas do computador», pedido pelo celular: só fecha depois do clique no PC."""
+    agent = _pc_agent(fleet["pc"], config, backend)
+    clock.t = agent.clock.t
+    with device_ws(client, fleet["pc"]) as pc, device_ws(client, fleet["poco"]) as phone:
+        agent.handle_message({"type": "welcome", "device_id": fleet["pc"]["id"], "panic": False})
+        drain(pc), drain(phone)
+        phone.send_json({"type": "request", "rid": "r", "text": "Fechar todas as páginas do computador"})
+        reply = phone.receive_json()
+        assert reply["status"] == "pending_confirmation" and reply["target_name"] == "PC"
+        _pump(pc, agent)
+        assert backend.calls == []  # nada fechado sem confirmação
+        client.post(f"/api/commands/{reply['id']}/confirm", headers=admin, json={"approve": True})
+        _pump(pc, agent)
+    assert _cmd(client, admin, reply["id"])["status"] == "done"
+    assert backend.calls == [("close_windows", None)]

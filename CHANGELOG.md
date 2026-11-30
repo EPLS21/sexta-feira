@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## 2.0.1 — Correções de comandos
+
+- «Abra o explorador de arquivos» agora funciona (também aceita «arquivos», «gerenciador de arquivos», «explorer»).
+- Novo: «feche o bloco de notas», «feche o Brave»… fecha as janelas daquele programa no PC.
+- Novo: «feche todas as janelas/páginas do computador» (pede confirmação no PC; programas com algo não salvo perguntam antes).
+- Pedido para um aparelho que não faz aquilo explica que dá para tocar em «Automático».
+- Botão «Remover» em aparelhos offline (dois toques) para apagar pareamentos antigos.
+
 ## 2.0.0 — 30/11/2026 · Sexta-Feira em todos os seus aparelhos
 
 **Novidades**

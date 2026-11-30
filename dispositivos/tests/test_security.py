@@ -46,7 +46,7 @@ def test_tokens_equal_is_exact():
 
 
 def test_catalog_marks_dangerous_actions_as_sensitive():
-    assert {a.name for a in CATALOG.values() if a.sensitive} == {"close_window", "shutdown_pc"}
+    assert {a.name for a in CATALOG.values() if a.sensitive} == {"close_window", "close_all_windows", "shutdown_pc"}
     assert "shutdown_pc" not in actions_for_kind("android")
 
 
