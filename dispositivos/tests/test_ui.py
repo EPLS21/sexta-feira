@@ -353,3 +353,19 @@ def test_settings_page_is_shared_and_voice_controls_appear(server, browser):
     assert page.locator("#strictInput").input_value() == "alto"
     CoreClient(server["base"], TOKEN)._call("POST", "/api/settings", {"call_name": "", "strictness": "medio"})
     assert [e for e in errors if "400" not in e] == []   # o 400 é a recusa esperada (sem gravação)
+
+
+def test_app_qr_scan_on_the_same_page_opens_the_pairing_form(server, browser):
+    """No app, o QR abre /m/#pair=… sobre a própria /m/: só o # muda (sem recarregar)."""
+    page, errors = _page(browser, 412, 915)
+    page.add_init_script(FAKE_NATIVE)
+    page.goto(f"{server['base']}/m/")
+    assert page.locator("#pairBtn").inner_text() == "Ler QR Code do PC"
+    code = CoreClient(server["base"], TOKEN).pairing()["code"]
+    page.evaluate(f"location.hash = 'pair={code}'")
+    page.locator("#pairBtn", has_text="Conectar").wait_for(timeout=5000)
+    page.fill("#pairName", "S20 FE 2")
+    page.click("#pairBtn")
+    page.wait_for_selector("#pairScreen", state="hidden", timeout=8000)
+    assert "#" not in page.url
+    assert errors == []

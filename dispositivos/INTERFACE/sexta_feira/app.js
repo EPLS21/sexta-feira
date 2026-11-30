@@ -598,6 +598,14 @@ if (MODE === "phone") {
   if (hash.pair) pairScreen(hash.pair);
   else if (saved) startPhone(saved);
   else pairScreen(null);
+  // O leitor de QR do app abre /m/#pair=… na mesma página: só o "#" muda e a página não recarrega.
+  window.addEventListener("hashchange", () => {
+    const h = readHash();
+    if (!h.pair) return;
+    clearHash();
+    if (link) { link.close(); link = null; }
+    pairScreen(h.pair);
+  });
   onNative((ev) => { if (ev.type === "notify-permission") toast(ev.ok ? "Notificações permitidas." : "Notificações bloqueadas nas configurações do celular.", ev.ok ? "ok" : "bad"); });
   $("#notifyBtn").addEventListener("click", async () => {
     if (nativeApp()) { nativeApp().askNotifications(); return; }
