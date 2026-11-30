@@ -301,6 +301,98 @@ class SoundDeviceSource:
         return bytes(data)
 
 
+class WinMMSource:
+    """Microfone padrão do Windows sem pacotes extras (API waveIn do winmm, via ctypes).
+    Usado quando o sounddevice não instala (ex.: Python muito novo)."""
+
+    BLOCK = 8000          # bytes por bloco (0,25 s)
+    COUNT = 6
+
+    def __init__(self, device=None):
+        if sys.platform != "win32":
+            raise VoiceError("Microfone do Windows indisponível neste sistema.")
+        import ctypes
+        from ctypes import wintypes
+        self.ct, self.wt = ctypes, wintypes
+
+        class WAVEFORMATEX(ctypes.Structure):
+            _fields_ = [("wFormatTag", wintypes.WORD), ("nChannels", wintypes.WORD),
+                        ("nSamplesPerSec", wintypes.DWORD), ("nAvgBytesPerSec", wintypes.DWORD),
+                        ("nBlockAlign", wintypes.WORD), ("wBitsPerSample", wintypes.WORD), ("cbSize", wintypes.WORD)]
+
+        class WAVEHDR(ctypes.Structure):
+            pass
+        WAVEHDR._fields_ = [("lpData", ctypes.c_void_p), ("dwBufferLength", wintypes.DWORD),
+                            ("dwBytesRecorded", wintypes.DWORD), ("dwUser", ctypes.c_size_t),
+                            ("dwFlags", wintypes.DWORD), ("dwLoops", wintypes.DWORD),
+                            ("lpNext", ctypes.c_void_p), ("reserved", ctypes.c_size_t)]
+        self.WAVEHDR = WAVEHDR
+        self.fmt = WAVEFORMATEX(1, 1, SAMPLE_RATE, SAMPLE_RATE * 2, 2, 16, 0)
+        self.winmm = ctypes.windll.winmm
+        self.handle = ctypes.c_void_p()
+        self.headers, self.buffers, self.next = [], [], 0
+
+    def __enter__(self):
+        ct, w = self.ct, self.winmm
+        WAVE_MAPPER = 0xFFFFFFFF
+        r = w.waveInOpen(ct.byref(self.handle), WAVE_MAPPER, ct.byref(self.fmt), 0, 0, 0)
+        if r != 0:
+            raise VoiceError(f"O Windows não liberou o microfone (código {r}). Confira se há microfone e permissão.")
+        size = ct.sizeof(self.WAVEHDR)
+        for _ in range(self.COUNT):
+            buf = ct.create_string_buffer(self.BLOCK)
+            hdr = self.WAVEHDR(ct.cast(buf, ct.c_void_p), self.BLOCK, 0, 0, 0, 0, None, 0)
+            w.waveInPrepareHeader(self.handle, ct.byref(hdr), size)
+            w.waveInAddBuffer(self.handle, ct.byref(hdr), size)
+            self.buffers.append(buf)
+            self.headers.append(hdr)
+        w.waveInStart(self.handle)
+        return self
+
+    def __exit__(self, *exc):
+        ct, w = self.ct, self.winmm
+        w.waveInStop(self.handle)
+        w.waveInReset(self.handle)
+        for hdr in self.headers:
+            w.waveInUnprepareHeader(self.handle, ct.byref(hdr), ct.sizeof(self.WAVEHDR))
+        w.waveInClose(self.handle)
+
+    def read(self) -> bytes:
+        ct, w = self.ct, self.winmm
+        hdr, buf = self.headers[self.next], self.buffers[self.next]
+        deadline = time.monotonic() + 2.0
+        while not hdr.dwFlags & 0x1:          # WHDR_DONE
+            if time.monotonic() > deadline:
+                return b""
+            time.sleep(0.01)
+        data = ct.string_at(buf, hdr.dwBytesRecorded)
+        hdr.dwFlags &= ~0x1
+        w.waveInAddBuffer(self.handle, ct.byref(hdr), ct.sizeof(self.WAVEHDR))
+        self.next = (self.next + 1) % self.COUNT
+        return data
+
+
+def _vosk():
+    """O pacote oficial (com cffi) ou, se o cffi não existir para este Python, a ligação direta por ctypes."""
+    try:
+        import vosk
+        return vosk
+    except ImportError:
+        try:
+            from jarvis_windows import vosk_ctypes
+            vosk_ctypes._load()
+            return vosk_ctypes
+        except (ImportError, OSError):
+            raise VoiceError("O pacote de voz não está instalado. Rode instalar_voz.bat.") from None
+
+
+def _mic_source(device=None):
+    try:
+        return SoundDeviceSource(device)
+    except VoiceError:
+        return WinMMSource(device)
+
+
 def _is_model(d: Path) -> bool:
     # o modelo pequeno em português (0.3) vem "achatado" (final.mdl na raiz); os maiores usam am/ e conf/
     return (d / "final.mdl").is_file() or ((d / "am").is_dir() and (d / "conf").is_dir())
@@ -363,10 +455,7 @@ def build_listener(model_base: Path, on_event, device=None, verifier=None) -> Vo
     model_dir = find_model(model_base)
     if model_dir is None:
         raise VoiceError("O modelo de voz ainda não foi baixado. Rode instalar_voz.bat.")
-    try:
-        import vosk
-    except ImportError:
-        raise VoiceError("O pacote de voz não está instalado. Rode instalar_voz.bat.") from None
+    vosk = _vosk()
     vosk.SetLogLevel(-1)
     spk_dir = find_spk_model(model_base)
     if spk_dir is None:
@@ -379,7 +468,7 @@ def build_listener(model_base: Path, on_event, device=None, verifier=None) -> Vo
         recognizer = vosk.KaldiRecognizer(model, SAMPLE_RATE, vosk.SpkModel(str(spk_dir)))
     else:
         recognizer = vosk.KaldiRecognizer(model, SAMPLE_RATE)
-    return VoiceListener(lambda: SoundDeviceSource(device), recognizer, on_event, verifier=verifier)
+    return VoiceListener(lambda: _mic_source(device), recognizer, on_event, verifier=verifier)
 
 
 if __name__ == "__main__":
