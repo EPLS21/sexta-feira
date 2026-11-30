@@ -145,7 +145,9 @@ class MainActivity : Activity() {
         val port = if (uri.port > 0) ":${uri.port}" else ""
         prefs.edit().putString("base", "https://${uri.host}$port").apply()
         web.clearHistory()
-        web.loadUrl(raw.trim())
+        // carrega de verdade (se só o "#" mudasse, a página aberta não recarregaria)
+        val fragment = uri.encodedFragment ?: ""
+        web.loadUrl("https://${uri.host}$port/m/?r=${System.currentTimeMillis()}#$fragment")
         return true
     }
 
