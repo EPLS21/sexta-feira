@@ -90,7 +90,8 @@ def _setup_logging(settings: Settings) -> None:
 def create_app(settings: Settings, clock: Callable[[], float] = time.time,
                ai_client: OpenJarvisClient | None = None, remote: Remote | None = None,
                voice_control: Callable[[bool], dict] | None = None,
-               voice_enroll: Callable[[], dict] | None = None, tts: WindowsTts | None = None) -> Starlette:
+               voice_enroll: Callable[[], dict] | None = None, tts: WindowsTts | None = None,
+               voice_mics: Callable[[], list] | None = None) -> Starlette:
     remote = remote or Remote(settings.port, settings.public_url)
     tts = tts if tts is not None else WindowsTts()
     if ai_client is None and settings.ai_enabled:
@@ -328,6 +329,11 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.time,
         except SkillError as exc:
             raise ApiError(503, str(exc))
 
+    async def voice_mics_route(request: Request):
+        require_any(request)
+        mics = await asyncio.to_thread(voice_mics) if voice_mics else []
+        return JSONResponse({"mics": [str(m)[:64] for m in mics][:32]})
+
     async def voice_enroll_route(request: Request):
         require_admin(request)
         if voice_enroll is None:
@@ -470,6 +476,7 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.time,
         Route("/api/tts", speak_audio, methods=["POST"]),
         Route("/api/widgets/weather", widget_weather),
         Route("/api/voice/enroll", voice_enroll_route, methods=["POST"]),
+        Route("/api/voice/mics", voice_mics_route),
         Route("/api/device/request", device_request, methods=["POST"]),
         Route("/api/device/commands/{cid}", device_command),
         Route("/api/device/wake", device_wake),

@@ -310,13 +310,21 @@ function heard(text) {
 // PC: o microfone é do programa (Python, reconhecimento offline). A interface só liga/desliga e mostra.
 function onVoice(m) {
   if (m.kind === "listening") setListening(true);
-  else if (m.kind === "partial") { heard(m.text); orb.voice(0.9); }
+  else if (m.kind === "partial") {
+    heard(m.text); orb.voice(0.9);
+    if ($(".page.active[data-page='voice']")) $("#micNote").textContent = `Ouvindo: “${m.text}”`;
+  }
+  else if (m.kind === "warn") { toast(m.text, "bad"); if (MODE === "pc") $("#micNote").textContent = m.text; }
   else if (m.kind === "armed") { setLine(`Às suas ordens, ${name()}.`, "listening"); orb.setState("listening"); }
   else if (m.kind === "not_owner") { heard(m.text); setLine("Não reconheci a sua voz: ignorei.", ""); }
   else if (m.kind === "enroll") {
     const box = $("#ownerNote");
     if (m.text === "done") { delete box.dataset.busy; box.textContent = "Pronto! Sua voz foi gravada."; toast("Sua voz foi gravada.", "ok"); }
-    else { const [n, prompt] = m.text.split("|"); box.dataset.busy = "1"; box.textContent = `Diga: “${prompt}” (${n})`; }
+    else {
+      const [n, prompt, hint] = m.text.split("|");
+      box.dataset.busy = "1";
+      box.textContent = (hint ? hint + " " : "") + `Diga: “${prompt}” (${n} gravadas)`;
+    }
   }
   else if (m.kind === "command") { heard(m.text); setLine("Entendendo o pedido…"); orb.setState("thinking"); }
   else if (m.kind === "cancelled") { heard(""); setLine("Cancelado."); }
@@ -907,4 +915,30 @@ $("#searchResults").addEventListener("mousedown", (e) => {
 $("#searchInput").addEventListener("blur", () => setTimeout(() => { $("#searchResults").hidden = true; }, 120));
 addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#searchInput").focus(); }
+});
+
+
+// ---- microfone do PC (escolher e testar)
+async function loadMics() {
+  if (MODE !== "pc" || !link) return;
+  try {
+    const { mics } = await link.api("GET", "/api/voice/mics");
+    const cur = (state.settings || {}).pc_mic || "";
+    $("#micSelect").innerHTML = `<option value="">Padrão do Windows</option>` +
+      mics.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+    $("#micSelect").value = mics.includes(cur) ? cur : "";
+  } catch { /* sem lista: fica o padrão */ }
+}
+$$(".nav[data-page='voice']").forEach((b) => b.addEventListener("click", loadMics));
+$("#micSelect").addEventListener("change", async (e) => {
+  await saveShared({ pc_mic: e.target.value });
+  if (listening) { try { await link.mic(false); await link.mic(true); } catch { /* segue */ } }
+  $("#micNote").textContent = "Microfone trocado. Toque em Testar e fale alguma coisa.";
+});
+$("#micTest").addEventListener("click", async () => {
+  $("#micNote").textContent = "Fale alguma coisa por uns segundos… (o que eu ouvir aparece no Início)";
+  try {
+    const r = await link.mic(true);
+    if (!r.listening) $("#micNote").textContent = r.message || "Não consegui ligar o microfone.";
+  } catch (err) { $("#micNote").textContent = err.message; }
 });

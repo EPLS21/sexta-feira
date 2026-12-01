@@ -497,7 +497,7 @@ class DeviceCenter:
     STRICTNESS = {"baixo": 0.52, "medio": 0.60, "alto": 0.68}   # medido com 8 vozes (ver testes)
     DEFAULT_PREFS = {"call_name": "", "voice": "", "rate": 0, "only_my_voice": False, "strictness": "medio",
                      "music_provider": "youtube_music", "city": "São Paulo", "water_every": 0, "stretch_every": 0,
-                     "shortcuts": {}, "snippets": {}}
+                     "shortcuts": {}, "snippets": {}, "pc_mic": ""}
 
     def prefs(self) -> dict:
         data = json.loads(self._kv_get("prefs") or "{}")
@@ -542,6 +542,10 @@ class DeviceCenter:
             elif key in ("water_every", "stretch_every"):
                 if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 240:
                     raise ValueError("Intervalo inválido (0 a 240 minutos).")
+            elif key == "pc_mic":
+                value = str(value)[:64]
+                if any(ord(c) < 32 for c in value):
+                    raise ValueError("Microfone inválido.")
             elif key == "shortcuts":
                 value = self._clean_shortcuts(value)
             elif key == "snippets":
