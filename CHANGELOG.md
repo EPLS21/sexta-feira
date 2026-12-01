@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## 2.3.0 — Novo painel e funções do dia a dia
+
+- **Painel novo**: boas-vindas com a esfera viva, configuração em %, "Tudo pronto", "Experimente dizer" e widgets (atalhos, música, lembretes e notas, clima, uso do PC). Busca com Ctrl+K.
+- **Funções**: volume e mídia, "toca …" (YouTube Music, Spotify, YouTube, Deezer), vídeos do YouTube, pesquisa, sites, timers e modo foco, lembretes, notas, clima, cotações, horas/datas/contagem, sorteios, piadas e curiosidades, "como está meu PC", senha forte copiada, textos rápidos, suspender o PC.
+- **Ensinar a abrir** (site ou pasta), **textos rápidos** e **bem-estar** (água e pausas), tudo compartilhado entre PC e celular.
+- Respostas faladas no PC e no celular; avisos de timers e lembretes no PC (falando) e no celular (notificação).
+- App 2.3.0: fala as respostas da própria Sexta-Feira.
+
 ## 2.2.0 — Só a sua voz, duas palmas e a mesma voz em todo lugar
 
 - **Só a minha voz**: grave sua voz uma vez (5 frases com "Sexta-Feira") e ela ignora outras pessoas. Rigor ajustável.

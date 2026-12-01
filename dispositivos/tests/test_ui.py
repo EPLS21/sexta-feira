@@ -339,6 +339,8 @@ def test_settings_page_is_shared_and_voice_controls_appear(server, browser):
     page.wait_for_timeout(1200)
     assert CoreClient(server["base"], TOKEN)._call("GET", "/api/settings")["call_name"] == "Everton"
     assert page.locator("#hello").text_content().endswith("Everton.")
+    # voz e "só a minha voz" ficam na página Voz
+    page.click(".nav[data-page='voice']")
     # sem vozes do Windows (servidor de teste no Linux) a caixa de voz fica escondida
     assert not page.locator("#voiceBox").is_visible()
     # "só a minha voz" sem gravação: recusa e desmarca
@@ -369,3 +371,40 @@ def test_app_qr_scan_on_the_same_page_opens_the_pairing_form(server, browser):
     page.wait_for_selector("#pairScreen", state="hidden", timeout=8000)
     assert "#" not in page.url
     assert errors == []
+
+
+def test_dashboard_widgets_functions_and_search(server, browser):
+    page, errors = _page(browser, 1440, 900)
+    page.goto(f"{server['base']}/app/#token={TOKEN}")
+    page.locator("#chipCore.ok").wait_for(timeout=8000)
+    # prontidão, cartões de status e "experimente dizer"
+    assert page.locator(".st-card").count() == 6
+    assert page.locator("#readyPct").inner_text().endswith("%")
+    # um exemplo clicável é enviado como pedido e a própria Sexta-Feira responde
+    page.click("#tryChips .say >> nth=8")    # quantos dias faltam pro Natal
+    page.locator("#stateLine", has_text="dia").wait_for(timeout=5000)
+    page.click("#quick button[data-say='timer de 5 minutos']")
+    page.locator("#reminders li", has_text="Timer").wait_for(timeout=5000)
+    # funções: ensinar a abrir e textos rápidos (compartilhados)
+    page.click(".nav[data-page='functions']")
+    assert page.locator(".fn").count() >= 15
+    page.fill("#teachName", "painel da tv"); page.fill("#teachTarget", "tv.exemplo.com")
+    page.click("#teachForm button[type=submit]")
+    page.locator("#teachList li", has_text="https://tv.exemplo.com").wait_for(timeout=5000)
+    page.fill("#snipName", "pix"); page.fill("#snipText", "minha-chave-secreta")
+    page.click("#snipForm button[type=submit]")
+    page.locator("#snipList li", has_text="pix").wait_for(timeout=5000)
+    assert "minha-chave-secreta" not in page.locator("#snipList").inner_text()   # não fica exposto na tela
+    # música: escolher onde tocar
+    page.click(".nav[data-page='music']")
+    page.click(".prov[data-prov='spotify']")
+    page.locator(".prov[data-prov='spotify'][aria-pressed='true']").wait_for(timeout=5000)
+    # busca Ctrl+K leva à página certa
+    page.keyboard.press("Control+k")
+    page.keyboard.type("textos")
+    page.keyboard.press("Enter")
+    page.locator(".page.active[data-page='functions']").wait_for(timeout=3000)
+    st = CoreClient(server["base"], TOKEN)._call("GET", "/api/settings")
+    assert st["music_provider"] == "spotify" and "painel da tv" in st["shortcuts"]
+    CoreClient(server["base"], TOKEN)._call("POST", "/api/settings", {"music_provider": "youtube_music", "shortcuts": {}, "snippets": {}})
+    assert [e for e in errors if "widgets/weather" not in e and "503" not in e] == []

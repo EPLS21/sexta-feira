@@ -140,6 +140,8 @@ class VoiceBridge:
             st = cmd.get("status")
             if st == "rejected":
                 self.say((cmd.get("result") or {}).get("detail") or "Não consegui fazer isso.")
+            elif st in ("done", "failed"):   # respostas da própria Sexta-Feira (horas, clima, timers...)
+                self.say((cmd.get("result") or {}).get("detail") or "Pronto.")
             elif st == "pending_confirmation":
                 self.say(f"Preciso da sua confirmação na tela, {nome}.")
             else:

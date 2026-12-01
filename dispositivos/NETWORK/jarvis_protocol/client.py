@@ -21,10 +21,17 @@ def device_ws_url(core_url: str) -> str:
     return core_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1).rstrip("/") + "/ws/device"
 
 
-async def _heartbeat(ws) -> None:
+async def _heartbeat(ws, device=None) -> None:
     while True:
         await asyncio.sleep(HEARTBEAT_SECONDS)
-        await ws.send(json.dumps({"type": "ping"}))
+        msg = {"type": "ping"}
+        extra = getattr(device, "heartbeat_extra", None)
+        if extra is not None:
+            try:   # ex.: uso de processador/memória do PC para o painel
+                msg.update(await asyncio.to_thread(extra))
+            except Exception:  # noqa: BLE001
+                pass
+        await ws.send(json.dumps(msg))
 
 
 async def serve_forever(device, core_url: str, token: str) -> None:
@@ -43,7 +50,7 @@ async def serve_forever(device, core_url: str, token: str) -> None:
                 backoff = 1.0
                 log.info("Conectado ao Core.")
                 await ws.send(json.dumps(device.hello()))
-                heartbeat = asyncio.create_task(_heartbeat(ws))
+                heartbeat = asyncio.create_task(_heartbeat(ws, device))
                 try:
                     async for raw in ws:
                         try:

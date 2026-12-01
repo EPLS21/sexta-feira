@@ -9,8 +9,8 @@ import secrets
 import time
 from typing import Callable
 
-from jarvis_protocol import (CATALOG, KINDS, Status, command_sig_fields, filter_capabilities,
-                             actions_for_kind, summarize)
+from jarvis_protocol import (CORE, CATALOG, KINDS, Status, command_sig_fields, filter_capabilities,
+                             actions_for_kind, fold, summarize, validate)
 from jarvis_security import (canonical_text, hash_token, new_pairing_code, new_token, normalize_pairing_code,
                              sign, signing_key_from_hash)
 
@@ -18,6 +18,7 @@ from .config import Settings
 from .db import Database
 from .hub import Hub
 from .interpreter import Interpreter
+from .skills import SkillError, Skills
 
 log = logging.getLogger("jarvis.center")
 
@@ -48,6 +49,10 @@ class DeviceCenter:
         self.controllers: set[str] = set()  # aparelhos com a interface aberta (recebem o estado ao vivo)
         self.voices: list[dict] = []        # vozes do Windows (preenchidas pelo app quando há TTS)
         self.tts_available = False
+        self.skills = Skills(self, clock=clock)
+        self.stats: dict[str, dict] = {}     # uso do PC (chega com o batimento do agente)
+        if interpreter.context is None:
+            interpreter.context = self.skill_context
         row = db.one("SELECT value FROM kv WHERE key='panic'")
         self.panic = bool(row and row["value"] == "1")
 
@@ -185,6 +190,12 @@ class DeviceCenter:
             if interp.error:
                 status = Status.REJECTED
                 result = {"ok": False, "detail": interp.error, "candidates": interp.candidates}
+            elif CATALOG[interp.action].platforms == (CORE,):
+                try:   # a própria Sexta-Feira responde (horas, clima, timers...)
+                    answer = await self.skills.run(interp.action, interp.params, origin)
+                    status, result = Status.DONE, {"ok": True, "detail": answer}
+                except SkillError as exc:
+                    status, result = Status.FAILED, {"ok": False, "detail": str(exc)}
             else:
                 status = Status.PENDING_CONFIRMATION if CATALOG[interp.action].sensitive else Status.QUEUED
                 result = None
@@ -321,6 +332,13 @@ class DeviceCenter:
         kind = msg.get("type")
         cid = msg.get("id") if isinstance(msg.get("id"), str) else ""
         if kind == "ping":
+            stats = msg.get("stats")
+            if dev["kind"] == "windows" and isinstance(stats, dict):
+                clean = {k: float(v) for k, v in stats.items()
+                         if k in ("cpu", "mem", "mem_total_gb", "mem_used_gb", "disk", "battery")
+                         and isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 10_000}
+                self.stats[dev["id"]] = {**clean, "at": self.now()}
+                await self.broadcast()
             return {"type": "pong", "server_time": self.now()}
         if kind == "hello":
             caps = filter_capabilities(dev["kind"], msg.get("capabilities"))
@@ -477,7 +495,9 @@ class DeviceCenter:
     # ------------------------------------------------------ ajustes compartilhados (PC + celulares)
     # Mudou no celular, muda no PC (e vice-versa). "Animações reduzidas" fica em cada aparelho.
     STRICTNESS = {"baixo": 0.52, "medio": 0.60, "alto": 0.68}   # medido com 8 vozes (ver testes)
-    DEFAULT_PREFS = {"call_name": "", "voice": "", "rate": 0, "only_my_voice": False, "strictness": "medio"}
+    DEFAULT_PREFS = {"call_name": "", "voice": "", "rate": 0, "only_my_voice": False, "strictness": "medio",
+                     "music_provider": "youtube_music", "city": "São Paulo", "water_every": 0, "stretch_every": 0,
+                     "shortcuts": {}, "snippets": {}}
 
     def prefs(self) -> dict:
         data = json.loads(self._kv_get("prefs") or "{}")
@@ -512,12 +532,71 @@ class DeviceCenter:
             elif key == "strictness":
                 if value not in self.STRICTNESS:
                     raise ValueError("Rigor inválido.")
+            elif key == "music_provider":
+                if value not in ("youtube_music", "spotify", "youtube", "deezer", "browser"):
+                    raise ValueError("Escolha onde tocar: YouTube Music, Spotify, YouTube, Deezer ou navegador.")
+            elif key == "city":
+                value = " ".join(str(value).split())[:60]
+                if not value:
+                    raise ValueError("Diga a sua cidade.")
+            elif key in ("water_every", "stretch_every"):
+                if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 240:
+                    raise ValueError("Intervalo inválido (0 a 240 minutos).")
+            elif key == "shortcuts":
+                value = self._clean_shortcuts(value)
+            elif key == "snippets":
+                value = self._clean_snippets(value)
             else:
                 raise ValueError(f"Ajuste desconhecido: {key}.")
             p[key] = value
         self._save_prefs(p)
         self.log("settings", f"Ajustes alterados ({', '.join(changes)}) por {by}.")
         return self.public_prefs()
+
+    _HTTPS = re.compile(r"^https://[A-Za-z0-9.-]+(?::\d{1,5})?(?:/[^\s\x00-\x1f\"<>`]*)?$")
+
+    @staticmethod
+    def _key(name: object) -> str:
+        key = " ".join(fold(str(name)).lower().split())
+        key = re.sub(r"^(?:o|a|os|as|meu|minha|meus|minhas) ", "", key)
+        if not key or len(key) > 40 or any(ord(c) < 32 for c in key):
+            raise ValueError("Nome inválido (até 40 letras).")
+        return key
+
+    def _clean_shortcuts(self, value: object) -> dict:
+        """Ensinar a abrir: nome → site (https) ou pasta do PC."""
+        if not isinstance(value, dict) or len(value) > 50:
+            raise ValueError("Atalhos inválidos.")
+        out = {}
+        for name, item in value.items():
+            if not isinstance(item, dict):
+                raise ValueError("Atalho inválido.")
+            kind, target = item.get("kind"), str(item.get("target", "")).strip()
+            if kind == "site":
+                if not target.startswith("https://"):
+                    target = "https://" + target.removeprefix("http://")
+                if not self._HTTPS.match(target) or len(target) > 400:
+                    raise ValueError(f"Endereço inválido para «{name}».")
+            elif kind == "folder":
+                if not (re.match(r"^[A-Za-z]:\\", target) or target.startswith("\\\\")) or len(target) > 260:
+                    raise ValueError(f"Pasta inválida para «{name}» (ex.: D:\\Projetos).")
+            else:
+                raise ValueError("Tipo de atalho inválido.")
+            label = " ".join(str(item.get("label") or name).split())[:40]
+            out[self._key(name)] = {"kind": kind, "target": target, "label": label}
+        return out
+
+    def _clean_snippets(self, value: object) -> dict:
+        """Textos rápidos: «copia meu pix» copia o texto guardado no PC."""
+        if not isinstance(value, dict) or len(value) > 50:
+            raise ValueError("Textos rápidos inválidos.")
+        out = {}
+        for name, text in value.items():
+            text = str(text).strip()
+            if not text or len(text) > 1000:
+                raise ValueError(f"O texto de «{name}» deve ter de 1 a 1000 caracteres.")
+            out[self._key(name)] = text
+        return out
 
     @staticmethod
     def _unit(vec: list[float]) -> list[float]:
@@ -566,11 +645,48 @@ class DeviceCenter:
         await self.hub.broadcast_devices(self.device_settings_message())
         await self.broadcast()
 
+    def skill_context(self) -> dict:
+        p = self.prefs()
+        return {"music_provider": p.get("music_provider"), "shortcuts": p.get("shortcuts") or {},
+                "snippets": p.get("snippets") or {}}
+
+    async def tick_reminders(self) -> bool:
+        """Timers, lembretes e bem-estar que venceram: avisa no PC (falando) e nos celulares (notificação)."""
+        messages = [("⏰ " + ("Acabou o tempo!" if r["kind"] == "timer" and r["text"] in ("Timer", "Foco")
+                              else ("Timer: " if r["kind"] == "timer" else "Lembrete: ") + r["text"]))
+                    for r in self.skills.due()]
+        messages += self.skills.wellness_due()
+        for text in messages:
+            self.log("skills", text)
+            for dev in self.list_devices():
+                if not dev["online"]:
+                    continue
+                if "notify" in dev["capabilities"]:
+                    await self.submit_action("notify", {"text": text[:200]}, dev["id"], "lembrete")
+                if dev["kind"] == "windows" and "speak" in dev["capabilities"]:
+                    await self.submit_action("speak", {"text": text.lstrip("⏰💧 ")[:300]}, dev["id"], "lembrete")
+        return bool(messages)
+
+    async def submit_action(self, action: str, params: dict, target: str, origin: str) -> dict:
+        """Comando criado pela própria Sexta-Feira (lembretes, rotinas), sem passar pelo interpretador."""
+        params = validate(action, params)
+        now = self.now()
+        cid = secrets.token_hex(6)
+        text = summarize(action, params)
+        self.db.execute(
+            "INSERT INTO commands(id,created_at,updated_at,text,action,params,target,status,sensitive,source,origin,"
+            "issued_at,expires_at,result) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (cid, now, now, text, action, json.dumps(params, ensure_ascii=False), target, Status.QUEUED, 0,
+             "rotina", origin, now, now + self.settings.command_ttl, None))
+        await self._dispatch(cid)
+        return self.get_command(cid)
+
     def public_prefs(self) -> dict:
         p = self.prefs()
         prints = [{"key": k, "name": v.get("name", k), "n": v.get("n", 0)} for k, v in p["prints"].items()]
+        notes = json.loads(self._kv_get("notes") or "[]")[:20]
         return {**{k: p[k] for k in self.DEFAULT_PREFS}, "prints": prints, "voices": self.voices,
-                "tts": self.tts_available}
+                "tts": self.tts_available, "reminders": self.skills.pending()[:20], "notes": notes}
 
     # ---------------------------------------------------------------- emergência
     async def emergency(self) -> dict:
@@ -601,6 +717,7 @@ class DeviceCenter:
     def state(self) -> dict:
         self.expire_stale()
         return {"type": "state", "server_time": self.now(), "panic": self.panic, "settings": self.public_prefs(),
+                "stats": {k: v for k, v in self.stats.items() if self.now() - v["at"] < 90},
                 "devices": self.list_devices(), "commands": self.recent_commands(40), "ai": self.ai_status(),
                 "actions": {k: actions_for_kind(k) for k in KINDS}}
 

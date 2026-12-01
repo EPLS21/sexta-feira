@@ -445,7 +445,7 @@ class MainActivity : Activity() {
         private const val REQ_MIC = 1
         private const val REQ_NOTIFY = 2
         private const val REQ_WAKE = 3
-        const val VERSION = "2.2.1"
+        const val VERSION = "2.3.0"
 
         @Volatile private var current: WeakReference<MainActivity>? = null
 

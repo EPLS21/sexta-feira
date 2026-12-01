@@ -12,7 +12,9 @@ import re
 from dataclasses import dataclass, field
 
 from jarvis_ai import AIParseError, AIUnavailable, build_messages, parse_reply
-from jarvis_protocol import CATALOG, ActionError, fold, validate
+from jarvis_protocol import CATALOG, CORE, ActionError, fold, validate
+
+from . import skills
 
 GROUP_ALIASES = {
     "windows": ("computador", "pc", "notebook", "laptop", "desktop", "maquina"),
@@ -113,6 +115,8 @@ def _prepare(text: str):
 def resolve_target(action: str, devices: list[dict], explicit: str | None, mentioned: list[str] | None):
     """Escolhe o dispositivo. Devolve (target_id, candidatos, erro)."""
     label = CATALOG[action].label
+    if CATALOG[action].platforms == (CORE,):
+        return None, [], None   # a própria Sexta-Feira responde
     capable = [d for d in devices if action in d["capabilities"]]
     if explicit:
         dev = next((d for d in devices if d["id"] == explicit), None)
@@ -137,8 +141,9 @@ def resolve_target(action: str, devices: list[dict], explicit: str | None, menti
 
 
 class Interpreter:
-    def __init__(self, ai_client=None):
+    def __init__(self, ai_client=None, context=None):
         self.ai = ai_client
+        self.context = context   # () -> dict com provedor de música, atalhos ensinados, textos rápidos...
 
     async def interpret(self, text: str, devices: list[dict], explicit_target: str | None = None) -> Interpretation:
         orig, folded = _prepare(text)
@@ -148,6 +153,14 @@ class Interpreter:
             start, end, mentioned = found
             orig = (orig[:start] + orig[end:]).strip()
             folded = (folded[:start] + folded[end:]).strip()
+        hit = skills.parse(folded, orig, self.context() if self.context else {})
+        if hit:
+            action, params = hit
+            try:
+                params = validate(action, params)
+            except ActionError as exc:
+                return Interpretation(error=str(exc))
+            return self._finish(action, params, devices, explicit_target, mentioned, "regras")
         for pattern, action, build in _RULES:
             m = pattern.match(folded)
             if not m:

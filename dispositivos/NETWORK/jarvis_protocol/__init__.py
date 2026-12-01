@@ -44,6 +44,7 @@ class Status:
 
 
 KINDS = ("windows", "android")
+CORE = "core"   # ações que a própria Sexta-Feira (o Core) responde
 WINDOW_OPS = ("minimize_all", "restore_all", "switch_next", "maximize_active", "minimize_active")
 
 
@@ -88,6 +89,46 @@ _ACTIONS = (
            params=(Param("text", max_len=200),)),
     Action("speak", "Falar em voz alta", "Falar: {text}", ("windows", "android"),
            params=(Param("text", max_len=300),)),
+    # --- funções do dia a dia no PC
+    Action("volume", "Volume", "Volume: {op}", ("windows",),
+           params=(Param("op", choices=("up", "down", "mute", "set")),
+                   Param("level", required=False, max_len=3))),
+    Action("media", "Controle de mídia", "Mídia: {op}", ("windows",),
+           params=(Param("op", choices=("play_pause", "next", "previous", "stop")),)),
+    Action("open_url", "Abrir site", "Abrir {title}", ("windows",),
+           params=(Param("url", max_len=400), Param("title", required=False, max_len=80, default="site"))),
+    Action("open_folder", "Abrir pasta", "Abrir pasta «{name}»", ("windows",),
+           params=(Param("path", max_len=260), Param("name", required=False, max_len=40, default="pasta"))),
+    Action("copy_text", "Copiar texto", "Copiar «{name}»", ("windows",),
+           params=(Param("text", max_len=1000), Param("name", required=False, max_len=40, default="texto"))),
+    Action("gen_password", "Gerar senha", "Gerar senha de {length} caracteres", ("windows",),
+           params=(Param("length", required=False, max_len=2, default="16"),)),
+    Action("pc_status", "Como está o PC", "Ver como está o PC", ("windows",)),
+    Action("sleep_pc", "Suspender o PC", "Suspender o computador", ("windows",)),
+    # --- respostas da própria Sexta-Feira (o Core responde; nenhum aparelho executa nada)
+    Action("tell_time", "Horas e datas", "Horas e datas", ("core",),
+           params=(Param("what", choices=("time", "date", "weekday")),)),
+    Action("countdown", "Quantos dias faltam", "Quantos dias faltam para {event}", ("core",),
+           params=(Param("event", max_len=40),)),
+    Action("chance", "Sorteios", "Sorteio: {kind}", ("core",),
+           params=(Param("kind", choices=("coin", "dice", "number", "rps")),
+                   Param("lo", required=False, max_len=9), Param("hi", required=False, max_len=9),
+                   Param("pick", required=False, max_len=10))),
+    Action("fun", "Diversão", "Diversão: {kind}", ("core",), params=(Param("kind", choices=("joke", "fact")),)),
+    Action("weather", "Clima", "Clima em {city}", ("core",),
+           params=(Param("city", required=False, max_len=60, default="aqui"),
+                   Param("when", required=False, choices=("today", "tomorrow", "now"), default="today"),
+                   Param("rain", required=False, choices=("yes", "no"), default="no"))),
+    Action("quote", "Cotações", "Cotação: {currency}", ("core",),
+           params=(Param("currency", choices=("USD", "EUR", "BTC", "GBP", "ETH")),)),
+    Action("note_add", "Anotar", "Anotar: {text}", ("core",), params=(Param("text", max_len=300),)),
+    Action("notes_list", "Ver notas", "Ver notas e lembretes", ("core",)),
+    Action("remind", "Lembrete", "Lembrar: {text}", ("core",),
+           params=(Param("text", max_len=200), Param("seconds", required=False, max_len=7),
+                   Param("at", required=False, max_len=5))),
+    Action("timer", "Timer", "Timer de {minutes} min", ("core",),
+           params=(Param("minutes", max_len=4), Param("label", required=False, max_len=60, default="Timer"))),
+    Action("timers_cancel", "Cancelar timers", "Cancelar timers e lembretes", ("core",)),
 )
 
 CATALOG: dict[str, Action] = {a.name: a for a in _ACTIONS}
@@ -135,12 +176,22 @@ def validate(action: str, params: object) -> dict[str, str]:
     return cleaned
 
 
+_WORDS = {"up": "aumentar", "down": "abaixar", "mute": "silenciar/voltar o som", "set": "ajustar",
+          "play_pause": "pausar/continuar", "next": "próxima", "previous": "anterior", "stop": "parar",
+          "time": "que horas são", "date": "que dia é hoje", "weekday": "dia da semana",
+          "coin": "cara ou coroa", "dice": "dado", "number": "número", "rps": "pedra, papel e tesoura",
+          "joke": "piada", "fact": "curiosidade"}
+
+
 def summarize(action: str | None, params: dict | None) -> str:
     spec = CATALOG.get(action or "")
     if spec is None:
         return "—"
+    shown = {k: _WORDS.get(v, v) if isinstance(v, str) else v for k, v in (params or {}).items()}
+    if action == "volume" and (params or {}).get("op") == "set":
+        return f"Volume em {(params or {}).get('level', '?')}%"
     try:
-        return spec.template.format(**(params or {}))
+        return spec.template.format(**shown)
     except (KeyError, IndexError):
         return spec.label
 

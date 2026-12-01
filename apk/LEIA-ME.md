@@ -1,6 +1,6 @@
 # App Android da Sexta-Feira
 
-**[Baixar sexta-feira.apk](https://github.com/EPLS21/sexta-feira/raw/main/apk/sexta-feira.apk)** · versão 2.2.1 · Android 8 ou mais novo
+**[Baixar sexta-feira.apk](https://github.com/EPLS21/sexta-feira/raw/main/apk/sexta-feira.apk)** · versão 2.3.0 · Android 8 ou mais novo
 
 1. Abra o link acima no celular e baixe o arquivo.
 2. Toque no arquivo baixado. O Android pede para **permitir instalar apps desta fonte**: permita.
