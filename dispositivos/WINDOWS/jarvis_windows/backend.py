@@ -245,3 +245,139 @@ class WindowsBackend:
         if r.returncode != 0:
             raise BackendError("A síntese de voz do Windows falhou.")
         return "fala concluída"
+
+
+# ---------------------------------------------------------------------- funções do dia a dia (2.3)
+_VK = {"up": 0xAF, "down": 0xAE, "mute": 0xAD, "play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "stop": 0xB2}
+
+
+def _press(vk: int, times: int = 1) -> None:
+    import ctypes
+    u = ctypes.windll.user32
+    for _ in range(times):
+        u.keybd_event(vk, 0, 0, 0)
+        u.keybd_event(vk, 0, 2, 0)   # KEYEVENTF_KEYUP
+
+
+def volume(op: str, level: int | None = None) -> str:
+    """Teclas de volume do Windows (as mesmas do teclado): cada toque muda 2%."""
+    _need_windows()
+    if op == "set":
+        level = max(0, min(100, int(level or 0)))
+        _press(_VK["down"], 50)
+        _press(_VK["up"], round(level / 2))
+        return f"volume em {level}%"
+    _press(_VK[op], 5 if op in ("up", "down") else 1)
+    return {"up": "volume aumentado", "down": "volume abaixado", "mute": "som silenciado/reativado"}[op]
+
+
+def media(op: str) -> str:
+    _need_windows()
+    _press(_VK[op])
+    return {"play_pause": "pausei/continuei a música", "next": "próxima faixa", "previous": "faixa anterior",
+            "stop": "música parada"}[op]
+
+
+def open_url(url: str) -> str:
+    _need_windows()
+    os.startfile(url)  # noqa: S606 - só https://, validado pelo agente
+    return "aberto no navegador"
+
+
+def open_folder(path: str) -> str:
+    _need_windows()
+    os.startfile(path)  # noqa: S606 - pasta existente, validada pelo agente
+    return "pasta aberta"
+
+
+def set_clipboard(text: str) -> None:
+    """Copia texto para a área de transferência do Windows (CF_UNICODETEXT)."""
+    _need_windows()
+    import ctypes
+    from ctypes import wintypes
+    u, k = ctypes.windll.user32, ctypes.windll.kernel32
+    k.GlobalAlloc.restype = wintypes.HGLOBAL
+    k.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    k.GlobalLock.restype = ctypes.c_void_p
+    k.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    k.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    u.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    data = (text + "\0").encode("utf-16-le")
+    for _ in range(10):
+        if u.OpenClipboard(None):
+            break
+        import time as _t
+        _t.sleep(0.05)
+    else:
+        raise BackendError("A área de transferência está ocupada por outro programa.")
+    try:
+        u.EmptyClipboard()
+        h = k.GlobalAlloc(0x0002, len(data))          # GMEM_MOVEABLE
+        ptr = k.GlobalLock(h)
+        ctypes.memmove(ptr, data, len(data))
+        k.GlobalUnlock(h)
+        if not u.SetClipboardData(13, h):              # CF_UNICODETEXT
+            raise BackendError("Não consegui copiar.")
+    finally:
+        u.CloseClipboard()
+
+
+def pc_status() -> dict:
+    """Uso do processador, memória, disco C:, bateria e tempo ligado."""
+    _need_windows()
+    import ctypes
+    import shutil
+    import time as _t
+    from ctypes import wintypes
+
+    class MEM(ctypes.Structure):
+        _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+    class FT(ctypes.Structure):
+        _fields_ = [("lo", wintypes.DWORD), ("hi", wintypes.DWORD)]
+
+    class POWER(ctypes.Structure):
+        _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
+                    ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
+                    ("BatteryLifeTime", wintypes.DWORD), ("BatteryFullLifeTime", wintypes.DWORD)]
+
+    k = ctypes.windll.kernel32
+    m = MEM()
+    m.dwLength = ctypes.sizeof(MEM)
+    k.GlobalMemoryStatusEx(ctypes.byref(m))
+
+    def times():
+        i, kk, u = FT(), FT(), FT()
+        k.GetSystemTimes(ctypes.byref(i), ctypes.byref(kk), ctypes.byref(u))
+        v = lambda f: (f.hi << 32) | f.lo  # noqa: E731
+        return v(i), v(kk) + v(u)
+    i1, t1 = times()
+    _t.sleep(0.4)
+    i2, t2 = times()
+    cpu = max(0.0, min(100.0, 100.0 * (1 - (i2 - i1) / max(1, t2 - t1))))
+    disk = shutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\")
+    p = POWER()
+    k.GetSystemPowerStatus(ctypes.byref(p))
+    k.GetTickCount64.restype = ctypes.c_ulonglong
+    battery = None if p.BatteryFlag == 128 or p.BatteryLifePercent == 255 else int(p.BatteryLifePercent)
+    return {"cpu": round(cpu), "mem": int(m.dwMemoryLoad), "mem_total_gb": round(m.ullTotalPhys / 2**30, 1),
+            "mem_used_gb": round((m.ullTotalPhys - m.ullAvailPhys) / 2**30, 1),
+            "disk": round(100 * disk.used / disk.total), "disk_free_gb": round(disk.free / 2**30),
+            "battery": battery, "charging": p.ACLineStatus == 1, "uptime_h": round(k.GetTickCount64() / 3.6e6, 1)}
+
+
+def sleep_pc() -> str:
+    """Suspende o Windows (como Iniciar → Energia → Suspender)."""
+    _need_windows()
+    import ctypes
+    import threading
+    threading.Timer(2.0, lambda: ctypes.windll.powrprof.SetSuspendState(0, 0, 0)).start()
+    return "suspendendo em 2 segundos"
+
+
+for _fn in (volume, media, open_url, open_folder, set_clipboard, pc_status, sleep_pc):
+    setattr(WindowsBackend, _fn.__name__, staticmethod(_fn))

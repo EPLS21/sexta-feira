@@ -36,6 +36,28 @@ class FakeBackend:
     def installed_apps(self):
         return list(self.START_APPS)
 
+    def volume(self, op, level=None):
+        self.calls.append(("volume", op, level)); return "volume ok"
+
+    def media(self, op):
+        self.calls.append(("media", op)); return "mídia ok"
+
+    def open_url(self, url):
+        self.calls.append(("open_url", url)); return "aberto"
+
+    def open_folder(self, path):
+        self.calls.append(("open_folder", path)); return "aberta"
+
+    def set_clipboard(self, text):
+        self.calls.append(("clipboard", text))
+
+    def pc_status(self):
+        return {"cpu": 91, "mem": 62, "mem_total_gb": 15.7, "mem_used_gb": 9.7, "disk": 70, "disk_free_gb": 120,
+                "battery": 80, "charging": True, "uptime_h": 5.2}
+
+    def sleep_pc(self):
+        self.calls.append(("sleep",)); return "suspendendo em 2 segundos"
+
     def launch_installed(self, app_id):
         self.calls.append(("launch_installed", app_id))
         return "aberto pelo menu Iniciar"
@@ -332,7 +354,11 @@ def test_unexpected_exception_does_not_crash_agent(config):
 
 
 def test_agent_declares_only_windows_actions(agent):
-    assert set(agent.capabilities) == {"open_project", "open_app", "search_files", "open_file", "window",
+    from jarvis_protocol import actions_for_kind
+    assert set(agent.capabilities) == set(actions_for_kind("windows"))
+    assert set(agent.capabilities) >= {"volume", "media", "open_url", "pc_status", "sleep_pc"}
+    assert set(agent.capabilities) - {"volume", "media", "open_url", "open_folder", "copy_text", "gen_password",
+                                      "pc_status", "sleep_pc"} == {"open_project", "open_app", "search_files", "open_file", "window",
                                        "close_window", "close_app", "close_all_windows", "lock_screen", "shutdown_pc",
                                        "notify", "speak"}
 
@@ -532,3 +558,33 @@ def test_end_to_end_close_everything_from_the_phone_needs_confirmation(client, a
         _pump(pc, agent)
     assert _cmd(client, admin, reply["id"])["status"] == "done"
     assert backend.calls == [("close_windows", None)]
+
+
+def test_everyday_pc_actions(agent, backend):
+    r = last(agent.handle_message(signed("volume", {"op": "set", "level": "40"}, cid="v1")))
+    assert r["ok"] and backend.calls[-1] == ("volume", "set", 40)
+    assert last(agent.handle_message(signed("media", {"op": "next"}, cid="m1")))["ok"]
+    r = last(agent.handle_message(signed("pc_status", cid="p1")))
+    assert r["ok"] and "processador em 91%" in r["detail"] and "Dica" in r["detail"]
+    r = last(agent.handle_message(signed("gen_password", {"length": "20"}, cid="g1")))
+    pwd = backend.calls[-1][1]
+    assert r["ok"] and len(pwd) == 20 and pwd not in r["detail"]          # nunca aparece no histórico
+    r = last(agent.handle_message(signed("copy_text", {"text": "chave-pix", "name": "pix"}, cid="c1")))
+    assert r["ok"] and backend.calls[-1] == ("clipboard", "chave-pix")
+
+
+def test_open_url_only_opens_https_sites(agent, backend):
+    ok = last(agent.handle_message(signed("open_url", {"url": "https://www.youtube.com/", "title": "YouTube"}, cid="u1")))
+    assert ok["ok"] and backend.calls[-1] == ("open_url", "https://www.youtube.com/")
+    for i, evil in enumerate(("http://exemplo.com", "file:///C:/Windows/System32/cmd.exe", "javascript:alert(1)",
+                              "ms-settings:", "https://exemplo.com/ \"&calc", "C:\\Windows\\notepad.exe")):
+        r = last(agent.handle_message(signed("open_url", {"url": evil}, cid=f"e{i}")))
+        assert r["ok"] is False, evil
+    assert len([c for c in backend.calls if c[0] == "open_url"]) == 1
+
+
+def test_open_folder_must_exist(agent, backend, tmp_path):
+    r = last(agent.handle_message(signed("open_folder", {"path": str(tmp_path), "name": "Teste"}, cid="f1")))
+    assert r["ok"] and backend.calls[-1] == ("open_folder", str(tmp_path))
+    r = last(agent.handle_message(signed("open_folder", {"path": str(tmp_path / "nao"), "name": "X"}, cid="f2")))
+    assert r["ok"] is False and "não existe" in r["detail"]

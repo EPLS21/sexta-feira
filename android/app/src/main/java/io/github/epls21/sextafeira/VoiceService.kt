@@ -272,6 +272,7 @@ class VoiceService : Service() {
                 val where = r.optString("target_name").takeIf { it.isNotBlank() && it != "null" }?.let { " no $it" } ?: ""
                 when (st) {
                     "rejected" -> { say(detail ?: "Não consegui fazer isso."); return@execute }
+                    "done", "failed" -> { say(detail ?: "Pronto."); return@execute }   // respostas da própria Sexta-Feira
                     "pending_confirmation" -> { say("Preciso que você confirme no PC: $summary."); return@execute }
                     else -> say("Certo. $summary$where.")
                 }

@@ -21,6 +21,12 @@
     <span class="rail-glow" id="railGlow" aria-hidden="true"></span>
     <button class="nav" data-page="home" aria-current="page">
       <svg viewBox="0 0 24 24"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4v-5H9v5H5a1 1 0 0 1-1-1z"/></svg><span>Início</span></button>
+    <button class="nav" data-page="functions">
+      <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg><span>Funções</span></button>
+    <button class="nav desk" data-page="voice">
+      <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Voz</span></button>
+    <button class="nav desk" data-page="music">
+      <svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg><span>Música</span></button>
     <button class="nav" data-page="devices">
       <svg viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="9" rx="1.5"/><path d="M7 18h5"/><rect x="17.5" y="8" width="4" height="10" rx="1"/></svg><span>Aparelhos</span></button>
     <button class="nav" data-page="history">
@@ -36,33 +42,178 @@
   <main class="stage">
     <header class="top">
       <h1 class="title" id="pageTitle">Início</h1>
+      <div class="search" id="searchBox">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+        <input id="searchInput" placeholder="Buscar função ou ajuste…  ex.: voz, timer, música" aria-label="Buscar" autocomplete="off">
+        <kbd class="pc-only">Ctrl K</kbd>
+        <ul class="search-results" id="searchResults" role="listbox" hidden></ul>
+      </div>
       <div class="chips">
         <span class="chip" id="chipCore"><i class="dot"></i><span>Conectando…</span></span>
         <span class="chip" id="chipAi"><i class="dot"></i><span>IA</span></span>
       </div>
     </header>
 
+    <!-- ================================================================ início -->
     <section class="page active" data-page="home">
-      <div class="hero">
-        <div class="orb-wrap"><canvas class="orb" id="orb" aria-hidden="true"></canvas></div>
-        <div class="hero-text">
-          <p class="hello" id="hello">Olá</p>
-          <p class="state" id="stateLine">Estou iniciando os sistemas.</p>
-          <p class="heard" id="heard" aria-live="polite"></p>
+      <div class="dash">
+        <div class="dash-main">
+          <article class="hero s">
+            <div class="orb-wrap"><canvas class="orb" id="orb" aria-hidden="true"></canvas></div>
+            <div class="hero-text">
+              <p class="hello" id="hello">Olá</p>
+              <p class="state" id="stateLine">Estou iniciando os sistemas.</p>
+              <p class="heard" id="heard" aria-live="polite"></p>
+              <div class="row hero-actions">
+                <button class="btn primary" id="talkBtn" type="button">
+                  <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Falar com a Sexta-Feira</button>
+                <button class="btn" data-goto="functions" type="button">O que ela sabe fazer</button>
+              </div>
+            </div>
+            <div class="ready" id="ready" title="Quanto da Sexta-Feira está configurado">
+              <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="27" class="r-bg"/><circle cx="32" cy="32" r="27" class="r-fg" id="readyArc"/></svg>
+              <b id="readyPct">0%</b><span>configurada</span>
+            </div>
+          </article>
+
+          <div class="banner s" id="readyBanner"></div>
+
+          <h2 class="section-title s">Tudo pronto</h2>
+          <div class="status-grid" id="statusGrid"></div>
+
+          <h2 class="section-title s">Experimente dizer</h2>
+          <div class="try s" id="tryChips"></div>
+
+          <div class="home-grid s">
+            <div class="panel">
+              <div class="panel-head"><h2>Aparelhos</h2><button class="link" data-goto="devices">Ver todos</button></div>
+              <ul class="mini-devices" id="miniDevices"></ul>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><h2>Último pedido</h2><button class="link" data-goto="history">Histórico</button></div>
+              <div id="lastCommand" class="last"></div>
+            </div>
+          </div>
         </div>
-      </div>
-      <div class="home-grid">
-        <div class="panel">
-          <div class="panel-head"><h2>Aparelhos</h2><button class="link" data-goto="devices">Ver todos</button></div>
-          <ul class="mini-devices" id="miniDevices"></ul>
-        </div>
-        <div class="panel">
-          <div class="panel-head"><h2>Último pedido</h2><button class="link" data-goto="history">Histórico</button></div>
-          <div id="lastCommand" class="last"></div>
-        </div>
+
+        <aside class="widgets" aria-label="Widgets">
+          <section class="widget s">
+            <h3>Atalhos rápidos</h3>
+            <div class="quick" id="quick">
+              <button data-say="__talk"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Falar</button>
+              <button data-say="timer de 5 minutos"><svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="7"/><path d="M12 9v4l2 2M10 3h4"/></svg>Timer 5 min</button>
+              <button data-say="como está meu PC"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Meu PC</button>
+              <button data-say="modo foco"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg>Foco 25</button>
+            </div>
+          </section>
+          <section class="widget s">
+            <div class="w-head"><h3>Música</h3><button class="link" data-goto="music" id="musicWhere">YouTube Music</button></div>
+            <div class="media" id="mediaCtl">
+              <button data-say="música anterior" title="Anterior"><svg viewBox="0 0 24 24"><path d="M6 5v14M19 5l-9 7 9 7z"/></svg></button>
+              <button data-say="pausa" class="play" title="Pausar / continuar"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button>
+              <button data-say="próxima" title="Próxima"><svg viewBox="0 0 24 24"><path d="M18 5v14M5 5l9 7-9 7z"/></svg></button>
+              <span class="sep"></span>
+              <button data-say="abaixa o volume" title="Abaixar"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 12h4"/></svg></button>
+              <button data-say="aumenta o volume" title="Aumentar"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 12h4M19 10v4"/></svg></button>
+            </div>
+            <form class="inline" id="playForm"><input id="playInput" placeholder="Tocar… ex.: Linkin Park" maxlength="80"><button class="btn small" type="submit">Tocar</button></form>
+          </section>
+          <section class="widget s">
+            <div class="w-head"><h3>Lembretes e notas</h3><button class="link" data-goto="functions">Abrir</button></div>
+            <ul class="reminders" id="reminders"></ul>
+          </section>
+          <section class="widget s weather" id="weatherW">
+            <div class="w-head"><h3>Clima</h3><button class="link" data-goto="settings" id="weatherCity">—</button></div>
+            <div class="w-body" id="weatherBody"><p class="muted">Carregando…</p></div>
+          </section>
+          <section class="widget s">
+            <h3>Uso do PC</h3>
+            <div class="meters" id="meters"><p class="muted">Aguardando o PC…</p></div>
+          </section>
+        </aside>
       </div>
     </section>
 
+    <!-- ================================================================ funções -->
+    <section class="page" data-page="functions">
+      <p class="lead s">Tudo o que a Sexta-Feira sabe fazer. Fale ou escreva do seu jeito; estes são só exemplos. Toque num exemplo para testar.</p>
+      <div class="fn-grid" id="fnGrid"></div>
+
+      <h2 class="section-title s">Ensinar a abrir</h2>
+      <div class="panel s">
+        <p class="muted small">Dê um nome e diga o que abrir. Depois é só pedir: “abre o <b>painel da TV</b>”.</p>
+        <form class="teach" id="teachForm">
+          <input id="teachName" placeholder="Nome (ex.: painel da TV)" maxlength="40" required>
+          <select id="teachKind" aria-label="Tipo"><option value="site">Site</option><option value="folder" class="pc-only">Pasta do PC</option></select>
+          <input id="teachTarget" placeholder="Endereço (ex.: meusite.com.br)" maxlength="400" required>
+          <button class="btn primary" type="submit">Ensinar</button>
+        </form>
+        <ul class="list" id="teachList"></ul>
+      </div>
+
+      <h2 class="section-title s">Textos rápidos</h2>
+      <div class="panel s">
+        <p class="muted small">Guarde textos que você copia sempre. Diga “copia meu <b>pix</b>” e ele vai para a área de transferência do PC.</p>
+        <form class="teach" id="snipForm">
+          <input id="snipName" placeholder="Nome (ex.: pix)" maxlength="40" required>
+          <input id="snipText" class="grow" placeholder="Texto que será copiado" maxlength="1000" required>
+          <button class="btn primary" type="submit">Salvar</button>
+        </form>
+        <ul class="list" id="snipList"></ul>
+      </div>
+
+      <h2 class="section-title s">Bem-estar</h2>
+      <div class="panel s settings-list">
+        <label class="set-row"><span><b>Lembrar de beber água</b><small>Ela avisa no PC e no celular.</small></span>
+          <select id="waterEvery"><option value="0">Desligado</option><option value="30">a cada 30 min</option><option value="60">a cada 60 min</option><option value="90">a cada 90 min</option><option value="120">a cada 2 h</option></select></label>
+        <label class="set-row"><span><b>Pausa para alongar e descansar os olhos</b><small>Um minutinho longe da tela.</small></span>
+          <select id="stretchEvery"><option value="0">Desligado</option><option value="30">a cada 30 min</option><option value="50">a cada 50 min</option><option value="90">a cada 90 min</option></select></label>
+      </div>
+    </section>
+
+    <!-- ================================================================ voz -->
+    <section class="page" data-page="voice">
+      <div class="panel settings s">
+        <div class="field" id="voiceBox"><span>Voz da Sexta-Feira</span>
+          <div class="row"><select id="voiceSelect" aria-label="Voz"></select><button class="btn" id="voiceTest" type="button">Ouvir</button></div>
+          <label class="range"><span>Velocidade</span><input type="range" id="rateInput" min="-5" max="5" step="1"><output id="rateOut">0</output></label>
+          <p class="muted" id="voiceNote"></p></div>
+        <div class="field" id="ownerBox"><span>Só a minha voz</span>
+          <label class="switch"><input type="checkbox" id="ownerInput"><span>Ignorar outras pessoas que disserem “Sexta-Feira”</span></label>
+          <label class="range"><span>Rigor</span><select id="strictInput" aria-label="Rigor">
+            <option value="baixo">Baixo — quase nunca te ignora</option><option value="medio">Médio</option>
+            <option value="alto">Alto — ignora mais vozes parecidas</option></select></label>
+          <div class="row"><button class="btn" id="enrollBtn" type="button">Gravar minha voz</button>
+            <button class="btn danger" id="forgetVoiceBtn" type="button">Apagar gravação</button></div>
+          <p class="muted" id="ownerNote" aria-live="polite"></p></div>
+      </div>
+      <div class="tips s">
+        <div class="tip"><b>“Sexta-Feira, …”</b><span>Diga o nome e o pedido na mesma frase, ou espere o “Às suas ordens”.</span></div>
+        <div class="tip"><b>👏👏 Duas palmas</b><span>Com o microfone do PC ligado, duas palmas chamam a Sexta-Feira, como no filme.</span></div>
+        <div class="tip"><b>Mesma voz em todo lugar</b><span>O celular toca a mesma voz escolhida aqui. Tudo muda nos dois.</span></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ música -->
+    <section class="page" data-page="music">
+      <p class="lead s">Onde a Sexta-Feira toca quando você pede “toca …” por voz ou por escrito.</p>
+      <div class="providers" id="providers"></div>
+      <div class="panel s">
+        <div class="panel-head"><h2>Controles</h2></div>
+        <div class="media big" id="mediaCtl2">
+          <button data-say="música anterior" title="Anterior"><svg viewBox="0 0 24 24"><path d="M6 5v14M19 5l-9 7 9 7z"/></svg></button>
+          <button data-say="pausa" class="play" title="Pausar / continuar"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button>
+          <button data-say="próxima" title="Próxima"><svg viewBox="0 0 24 24"><path d="M18 5v14M5 5l9 7-9 7z"/></svg></button>
+          <span class="sep"></span>
+          <button data-say="silencia" title="Silenciar"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9l4 6M21 9l-4 6"/></svg></button>
+          <button data-say="abaixa o volume" title="Abaixar"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 12h4"/></svg></button>
+          <button data-say="aumenta o volume" title="Aumentar"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 12h4M19 10v4"/></svg></button>
+        </div>
+        <p class="muted small">Fale do seu jeito: “toca AC/DC”, “toca Linkin Park no Spotify”, “próxima”, “volume em 30”.</p>
+      </div>
+    </section>
+
+    <!-- ================================================================ aparelhos / histórico / celular -->
     <section class="page" data-page="devices">
       <div class="cards" id="deviceCards"></div>
     </section>
@@ -73,13 +224,13 @@
 
     <section class="page pc-only" data-page="phone">
       <div class="phone-grid">
-        <div class="panel qr-panel">
+        <div class="panel qr-panel s">
           <h2>Conectar um celular</h2>
           <p class="muted">Abra a câmera do celular e aponte para o código. O link vale 5 minutos e serve para um aparelho.</p>
           <div class="qr" id="qrBox"><button class="btn primary" id="qrBtn">Gerar código</button></div>
           <p class="code-line" id="qrCode"></p>
         </div>
-        <div class="panel">
+        <div class="panel s">
           <h2>Acesso de fora de casa</h2>
           <p class="muted" id="remoteMsg">Verificando o Tailscale…</p>
           <ol class="steps" id="remoteSteps">
@@ -95,23 +246,14 @@
       </div>
     </section>
 
+    <!-- ================================================================ ajustes -->
     <section class="page" data-page="settings">
-      <div class="panel settings">
+      <div class="panel settings s">
         <label class="field"><span>Como devo te chamar?</span><input id="nameInput" maxlength="30" placeholder="senhor"></label>
-        <div class="field" id="voiceBox"><span>Voz da Sexta-Feira</span>
-          <div class="row"><select id="voiceSelect" aria-label="Voz"></select><button class="btn" id="voiceTest" type="button">Ouvir</button></div>
-          <label class="range"><span>Velocidade</span><input type="range" id="rateInput" min="-5" max="5" step="1"><output id="rateOut">0</output></label>
-          <p class="muted" id="voiceNote"></p></div>
-        <div class="field" id="ownerBox"><span>Só a minha voz</span>
-          <label class="switch"><input type="checkbox" id="ownerInput"><span>Ignorar outras pessoas que disserem “Sexta-Feira”</span></label>
-          <label class="range"><span>Rigor</span><select id="strictInput" aria-label="Rigor">
-            <option value="baixo">Baixo — quase nunca te ignora</option><option value="medio">Médio</option>
-            <option value="alto">Alto — ignora mais vozes parecidas</option></select></label>
-          <div class="row"><button class="btn" id="enrollBtn" type="button">Gravar minha voz</button>
-            <button class="btn danger" id="forgetVoiceBtn" type="button">Apagar gravação</button></div>
-          <p class="muted" id="ownerNote" aria-live="polite"></p></div>
-        <p class="muted">Estes ajustes valem para o PC e os celulares: mudou aqui, muda lá. Dica: bata <b>duas palmas</b> para chamar a Sexta-Feira (com o microfone do PC ligado).</p>
-        <label class="switch"><input type="checkbox" id="motionInput"><span>Animações reduzidas</span></label>
+        <label class="field"><span>Sua cidade (clima)</span><input id="cityInput" maxlength="60" placeholder="São Paulo"></label>
+        <div class="row phone-only"><button class="btn" data-goto="voice" type="button">Voz e “só a minha voz”</button><button class="btn" data-goto="music" type="button">Música</button></div>
+        <p class="muted">Estes ajustes valem para o PC e os celulares: mudou aqui, muda lá.</p>
+        <label class="switch"><input type="checkbox" id="motionInput"><span>Animações reduzidas (só neste aparelho)</span></label>
         <div class="field"><span>Desempenho da animação</span><output id="fpsOut">medindo…</output></div>
         <div class="field phone-only"><span>Este celular</span>
           <div class="row"><button class="btn" id="notifyBtn">Permitir notificações</button><button class="btn danger" id="forgetBtn">Desconectar</button></div></div>
@@ -120,7 +262,7 @@
           <label class="switch"><input type="checkbox" id="relayInput"><span>Este celular fica em casa e liga o PC</span></label>
           <div class="row"><button class="btn" id="wakePcBtn">Ligar o PC agora</button></div>
           <p class="muted" id="assistMsg" aria-live="polite"></p></div>
-        <p class="muted pc-only">A voz do PC usa a palavra “Sexta-Feira”. Ações sensíveis, como desligar o PC, sempre pedem o seu clique para confirmar.</p>
+        <p class="muted pc-only">Ações sensíveis, como desligar o PC ou fechar todas as janelas, sempre pedem o seu clique para confirmar.</p>
       </div>
     </section>
   </main>
@@ -131,7 +273,7 @@
       <button type="button" class="mic" id="micBtn" aria-pressed="false" title="Falar com a Sexta-Feira">
         <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
       </button>
-      <input id="cmdInput" placeholder="Peça algo… ex.: abra meu projeto no computador" maxlength="500" aria-label="Pedido">
+      <input id="cmdInput" placeholder="Peça algo… ex.: toca Linkin Park, timer de 10 minutos, como está meu PC" maxlength="500" aria-label="Pedido">
       <button class="send" id="sendBtn" type="submit">Enviar</button>
     </div>
   </form>

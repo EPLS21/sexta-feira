@@ -31,6 +31,7 @@ from .db import Database
 from .hub import Hub
 from .interpreter import Interpreter
 from .remote import Remote
+from .skills import SkillError
 from .tts import TtsError, WindowsTts
 
 MAX_BODY = 16_384
@@ -319,6 +320,14 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.time,
             raise ApiError(503, str(exc))
         return Response(audio, media_type="audio/wav")
 
+    async def widget_weather(request: Request):
+        require_any(request)
+        city = request.query_params.get("city") or "aqui"
+        try:
+            return JSONResponse(await center.skills.weather_data(city[:60]))
+        except SkillError as exc:
+            raise ApiError(503, str(exc))
+
     async def voice_enroll_route(request: Request):
         require_admin(request)
         if voice_enroll is None:
@@ -412,6 +421,10 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.time,
             await asyncio.sleep(settings.maintenance_interval)
             tick += 1
             changed = center.expire_stale() > 0
+            try:
+                changed = await center.tick_reminders() or changed
+            except Exception:  # noqa: BLE001 - um lembrete com problema não derruba o Core
+                logging.getLogger("jarvis").exception("Falha ao disparar lembretes")
             if ai_client is not None and tick % 6 == 1:
                 online = await asyncio.to_thread(ai_client.health)
                 if online != center.ai_online:
@@ -455,6 +468,7 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.time,
         Route("/api/settings", settings_set, methods=["POST"]),
         Route("/api/settings/voiceprint", voiceprint, methods=["POST", "DELETE"]),
         Route("/api/tts", speak_audio, methods=["POST"]),
+        Route("/api/widgets/weather", widget_weather),
         Route("/api/voice/enroll", voice_enroll_route, methods=["POST"]),
         Route("/api/device/request", device_request, methods=["POST"]),
         Route("/api/device/commands/{cid}", device_command),

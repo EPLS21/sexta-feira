@@ -30,11 +30,15 @@ let restAlive = 0;               // última consulta ao núcleo que funcionou (p
 const connected = () => !!link && (link.online || Date.now() - restAlive < 7000);
 
 // ------------------------------------------------------------------ navegação
-const TITLES = { home: "Início", devices: "Aparelhos", history: "Histórico", phone: "Conectar celular", settings: "Ajustes" };
+const TITLES = { home: "Início", functions: "Funções", voice: "Voz", music: "Música", devices: "Aparelhos",
+  history: "Histórico", phone: "Conectar celular", settings: "Ajustes" };
 function show(page) {
   $$(".page").forEach((p) => p.classList.toggle("active", p.dataset.page === page));
   $$(".nav").forEach((b) => (b.dataset.page === page ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
   $("#pageTitle").textContent = TITLES[page] || "";
+  // cascata de entrada: cada bloco da página entra um pouco depois do anterior
+  $$(`.page[data-page="${page}"] .s, .page[data-page="${page}"] .st-card, .page[data-page="${page}"] .fn, .page[data-page="${page}"] .prov`)
+    .forEach((el, i) => el.style.setProperty("--i", Math.min(i, 14)));
   moveGlow();
   if (page === "phone") loadRemote();
 }
@@ -210,7 +214,7 @@ function idleOrb() {
 function onState(s) {
   state = s;
   noticeChanges();
-  chips(); renderDevices(); renderTargets(); renderHistory(); renderSettings();
+  chips(); renderDevices(); renderTargets(); renderHistory(); renderSettings(); renderDash();
   const halt = $("#haltBtn");
   halt.setAttribute("aria-pressed", String(!!state.panic));
   $("#haltLabel").textContent = state.panic ? "Liberar" : "Parar tudo";
@@ -256,6 +260,13 @@ async function submit(text, to = target, spoken = false) {
     if (status === "rejected") {
       const detail = (r.result && r.result.detail) || r.detail || "Não consegui fazer isso.";
       setLine(detail, "bad"); orb.setState("bad"); later(idleOrb, 2600);
+      if (spoken) say(detail);
+    } else if (status === "done" || status === "failed") {
+      // a própria Sexta-Feira respondeu (horas, clima, timers, sorteios...)
+      const detail = (r.result && r.result.detail) || r.detail || "Pronto.";
+      $("#cmdInput").value = "";
+      setLine(detail, status === "done" ? "ok" : "bad");
+      orb.setState(status === "done" ? "ok" : "bad"); later(idleOrb, 3200);
       if (spoken) say(detail);
     } else {
       if (spoken) {
@@ -622,3 +633,278 @@ if (MODE === "phone") {
   startPc();
 }
 app.removeAttribute("data-boot");
+
+
+// ================================================================== painel (2.3): widgets, funções, música
+const ICON = {
+  mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+  user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>',
+  phone: '<svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/></svg>',
+  globe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+  pc: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+  brain: '<svg viewBox="0 0 24 24"><path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a2 2 0 0 0-3-1zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1"/></svg>',
+  bell: '<svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>',
+};
+
+const FUNCTIONS = [
+  ["▶️", "YouTube", ["abre um vídeo do Cariani no YouTube", "pesquisa receita de pão no YouTube"]],
+  ["🎵", "Música", ["toca Linkin Park", "próxima", "pausa", "toca Chase Atlantic no Spotify"]],
+  ["🔊", "Volume", ["aumenta o som", "volume em 40", "silencia o PC"]],
+  ["⏱️", "Timers e foco", ["timer de 10 minutos para a pizza", "modo foco", "cancela os timers"]],
+  ["⏰", "Lembretes", ["me lembra de ligar pro cliente em 30 minutos", "me lembra de tomar água às 15h"]],
+  ["📝", "Notas", ["anota que a reunião é sexta", "mostra minhas notas"]],
+  ["🌦️", "Clima", ["vai chover hoje?", "como está o clima em Curitiba", "clima amanhã"]],
+  ["💵", "Cotações", ["quanto está o dólar", "cotação do bitcoin", "quanto está o euro"]],
+  ["🕒", "Datas", ["que horas são", "que dia é hoje", "quantos dias faltam pro Natal"]],
+  ["💻", "PC", ["como está meu PC?", "bloqueia o PC", "suspende o computador", "desliga o PC"]],
+  ["🪟", "Janelas e apps", ["abre o Spotify", "fecha o Chrome", "minimiza tudo", "fecha todas as janelas"]],
+  ["🌐", "Sites e pesquisa", ["abre o YouTube", "abre o Gmail", "pesquisa bolo de cenoura"]],
+  ["📁", "Arquivos e projetos", ["procura arquivos do relatório", "abre meu projeto"]],
+  ["🔐", "Senhas e textos", ["gera uma senha de 20", "copia meu pix"]],
+  ["🎲", "Sorteios e jogos", ["cara ou coroa", "joga um dado", "sorteia um número de 1 a 50", "pedra"]],
+  ["😄", "Diversão", ["conta uma piada", "me conta uma curiosidade"]],
+  ["📣", "Avisos e fala", ["avisa no celular que o almoço está pronto", "fala bom dia no computador"]],
+  ["⚡", "Ligar o PC", ["ligue o computador (pelo celular)"]],
+];
+const SEARCH = [
+  ...Object.entries(TITLES).map(([page, label]) => ({ label, hint: "Página", page })),
+  { label: "Voz da Sexta-Feira", hint: "Voz", page: "voice" }, { label: "Só a minha voz", hint: "Voz", page: "voice" },
+  { label: "Gravar minha voz", hint: "Voz", page: "voice" }, { label: "Onde tocar música", hint: "Música", page: "music" },
+  { label: "Ensinar a abrir", hint: "Funções", page: "functions" }, { label: "Textos rápidos", hint: "Funções", page: "functions" },
+  { label: "Beber água / pausas", hint: "Funções", page: "functions" }, { label: "Cidade do clima", hint: "Ajustes", page: "settings" },
+  { label: "Conectar celular (QR Code)", hint: "Celular", page: "phone" }, { label: "Acesso remoto (Tailscale)", hint: "Celular", page: "phone" },
+  { label: "Como devo te chamar", hint: "Ajustes", page: "settings" }, { label: "Animações reduzidas", hint: "Ajustes", page: "settings" },
+  ...FUNCTIONS.map(([, label, ex]) => ({ label, hint: `diga: ${ex[0]}`, page: "functions" })),
+];
+const PROVIDERS = [
+  ["youtube_music", "YouTube Music", "Já abre tocando a música."],
+  ["spotify", "Spotify", "Procura no Spotify (app ou site)."],
+  ["youtube", "YouTube", "Abre o clipe tocando."],
+  ["deezer", "Deezer", "Procura no Deezer."],
+  ["browser", "Pesquisar no navegador", "Pesquisa a música no Google."],
+];
+
+// ---- falar / pedir por um botão
+function sayIt(text) {
+  if (text === "__talk") { $("#micBtn").click(); return; }
+  submit(text, "auto");
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-say]");
+  if (b) sayIt(b.dataset.say);
+});
+$("#talkBtn").addEventListener("click", () => $("#micBtn").click());
+$("#playForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = $("#playInput").value.trim();
+  if (q) { submit("toca " + q, "auto"); $("#playInput").value = ""; }
+});
+
+// ---- status, prontidão e widgets
+function readiness() {
+  const st = state.settings || {};
+  const devs = state.devices || [];
+  const pc = devs.find((d) => d.kind === "windows");
+  const phones = devs.filter((d) => d.kind === "android");
+  const items = [
+    { key: "pc", ic: ICON.pc, title: "PC conectado", on: !!(pc && pc.online), ok: "Pronto para executar", no: "O agente do PC está fora", go: "devices" },
+    { key: "voice", ic: ICON.mic, title: "Voz", on: !!st.tts, ok: st.voice || "Voz automática", no: "Escolha uma voz", go: "voice" },
+    { key: "owner", ic: ICON.user, title: "Só a minha voz", on: !!(st.prints || []).length, ok: st.only_my_voice ? "Ligado" : "Voz gravada", no: "Grave sua voz", go: "voice" },
+    { key: "phone", ic: ICON.phone, title: "Celulares", on: phones.length > 0, ok: `${phones.length} conectado(s)`, no: "Conecte pelo QR Code", go: MODE === "pc" ? "phone" : "devices" },
+    { key: "brain", ic: ICON.brain, title: "Cérebro (IA)", on: !!(state.ai && state.ai.online), ok: "IA local respondendo", no: "Só comandos diretos", go: "settings" },
+    { key: "remind", ic: ICON.bell, title: "Lembretes", on: true, ok: `${(st.reminders || []).length} agendado(s)`, no: "", go: "functions" },
+  ];
+  return items;
+}
+
+function renderDash() {
+  const items = readiness();
+  const done = items.filter((x) => x.on).length;
+  const pct = Math.round((100 * done) / items.length);
+  $("#readyPct").textContent = pct + "%";
+  $("#readyArc").style.setProperty("stroke-dashoffset", String(169.6 * (1 - pct / 100)));
+  $("#ready").classList.toggle("full", pct === 100);
+  const todo = items.find((x) => !x.on);
+  const banner = $("#readyBanner");
+  banner.classList.toggle("todo", !!todo);
+  banner.innerHTML = todo
+    ? `<span>⚠️</span><span><b>Falta pouco.</b> ${esc(todo.title)}: ${esc(todo.no)}.</span><button class="btn small" data-goto2="${todo.go}">Resolver</button>`
+    : `<span>✅</span><span><b>Tudo configurado!</b> A Sexta-Feira está 100% pronta.</span>`;
+  const grid = $("#statusGrid");
+  const html = items.map((x) => `<button class="st-card ${x.on ? "on" : "off"}" data-goto2="${x.go}">
+      <span class="ic">${x.ic}</span><b>${esc(x.title)}</b><small>${esc(x.on ? x.ok : x.no)}</small></button>`).join("");
+  if (grid.dataset.html !== html) { grid.innerHTML = html; grid.dataset.html = html; }
+  renderReminders(); renderMeters(); renderFunctionsData(); renderProviders();
+  $("#musicWhere").textContent = (PROVIDERS.find((p) => p[0] === (state.settings || {}).music_provider) || PROVIDERS[0])[1];
+  const city = (state.settings || {}).city || "São Paulo";
+  if (document.activeElement !== $("#cityInput")) $("#cityInput").value = city;
+  if (city !== weatherCity) loadWeather();
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-goto2]");
+  if (b) show(b.dataset.goto2);
+});
+
+const TRY = ["toca Linkin Park", "timer de 10 minutos", "como está meu PC?", "vai chover hoje?", "quanto está o dólar",
+  "me lembra de beber água em 30 minutos", "abre o YouTube", "conta uma piada", "quantos dias faltam pro Natal", "volume em 30"];
+$("#tryChips").innerHTML = TRY.map((t) => `<button class="say" data-say="${esc(t)}">“${esc(t)}”</button>`).join("");
+
+function hhmm(ts) { const d = new Date(ts * 1000); return `${d.getHours()}h${String(d.getMinutes()).padStart(2, "0")}`; }
+function renderReminders() {
+  const st = state.settings || {};
+  const rem = (st.reminders || []).slice(0, 4).map((r) =>
+    `<li><span>${esc(r.kind === "timer" ? (r.text === "Timer" ? "Timer" : r.text) : r.text)}</span><time>${hhmm(r.due)}</time></li>`);
+  const notes = (st.notes || []).slice(0, 3).map((n) => `<li class="note"><span>${esc(n.text)}</span></li>`);
+  const html = rem.concat(notes).join("") || `<li class="note"><span class="muted">Nada por aqui. Diga “me lembra de…” ou “anota que…”.</span></li>`;
+  if ($("#reminders").innerHTML !== html) $("#reminders").innerHTML = html;
+}
+
+function meter(label, value, text) {
+  const tone = value >= 90 ? "bad" : value >= 75 ? "warn" : "";
+  return `<div class="meter ${tone}"><div class="lbl"><span>${label}</span><b>${text}</b></div>
+    <div class="bar-bg"><div class="bar-fg" data-v="${Math.max(0, Math.min(100, value)) / 100}"></div></div></div>`;
+}
+function renderMeters() {
+  const stats = Object.values(state.stats || {})[0];
+  const box = $("#meters");
+  if (!stats) { if (!box.querySelector(".muted")) box.innerHTML = `<p class="muted">Aguardando o PC…</p>`; return; }
+  const key = [stats.cpu, stats.mem, stats.disk, stats.battery].join("|");
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.innerHTML = meter("Processador", stats.cpu, `${Math.round(stats.cpu)}%`)
+    + meter("Memória", stats.mem, `${stats.mem_used_gb ?? "?"} de ${stats.mem_total_gb ?? "?"} GB`)
+    + (stats.disk != null ? meter("Disco", stats.disk, `${Math.round(stats.disk)}%`) : "")
+    + (stats.battery != null ? meter("Bateria", 100 - stats.battery, `${Math.round(stats.battery)}%`) : "");
+  requestAnimationFrame(() => $$(".bar-fg", box).forEach((b) => b.style.setProperty("transform", `scaleX(${b.dataset.v})`)));
+}
+
+const SKY_ICON = (code) => (code === 0 || code === 1 ? "☀️" : code <= 3 ? "⛅" : code <= 48 ? "🌫️" : code <= 67 || (code >= 80 && code <= 82) ? "🌧️" : code >= 95 ? "⛈️" : "🌥️");
+let weatherCity = null;
+let weatherAt = 0;
+async function loadWeather(force = false) {
+  const city = (state.settings || {}).city || "São Paulo";
+  if (!link || (!force && city === weatherCity && Date.now() - weatherAt < 15 * 60e3)) return;
+  weatherCity = city; weatherAt = Date.now();
+  $("#weatherCity").textContent = city;
+  try {
+    const w = await link.api("GET", "/api/widgets/weather");
+    $("#weatherCity").textContent = w.city;
+    $("#weatherBody").innerHTML = `<span class="temp">${SKY_ICON(w.code)} ${w.temp}°</span>
+      <span class="sky">${esc(w.sky)}</span>
+      <span class="mm">Máx ${w.days[0].max}° · Mín ${w.days[0].min}° · chuva ${w.days[0].rain}%</span>`;
+  } catch (err) {
+    $("#weatherBody").innerHTML = `<p class="muted">${esc(err.message)}</p>`;
+    weatherAt = Date.now() - 14 * 60e3;   // tenta de novo em ~1 minuto
+  }
+}
+setInterval(() => loadWeather(), 60e3);
+
+// ---- funções: catálogo, ensinar a abrir, textos rápidos, bem-estar
+$("#fnGrid").innerHTML = FUNCTIONS.map(([ic, title, ex]) => `<article class="fn"><h3><i>${ic}</i>${esc(title)}</h3>
+  <div class="ex">${ex.map((t) => `<button class="say" data-say="${esc(t.replace(/ \(.*\)$/, ""))}">“${esc(t)}”</button>`).join("")}</div></article>`).join("");
+
+function renderFunctionsData() {
+  const st = state.settings || {};
+  const sc = Object.entries(st.shortcuts || {});
+  const teach = sc.map(([k, v]) => `<li><b>${esc(v.label || k)}</b><span>${esc(v.kind === "folder" ? "📁 " : "🌐 ")}${esc(v.target)}</span>
+      <button class="btn small danger" data-del-short="${esc(k)}">Remover</button></li>`).join("") || `<li><span>Nada ensinado ainda.</span></li>`;
+  if ($("#teachList").innerHTML !== teach) $("#teachList").innerHTML = teach;
+  const sn = Object.entries(st.snippets || {});
+  const snip = sn.map(([k, v]) => `<li><b>${esc(k)}</b><span>${esc(v.length > 3 ? v.slice(0, 3) + "•••" : "•••")}</span>
+      <button class="btn small danger" data-del-snip="${esc(k)}">Remover</button></li>`).join("") || `<li><span>Nenhum texto guardado.</span></li>`;
+  if ($("#snipList").innerHTML !== snip) $("#snipList").innerHTML = snip;
+  if (document.activeElement !== $("#waterEvery")) $("#waterEvery").value = String(st.water_every || 0);
+  if (document.activeElement !== $("#stretchEvery")) $("#stretchEvery").value = String(st.stretch_every || 0);
+}
+$("#teachKind").addEventListener("change", (e) => {
+  $("#teachTarget").placeholder = e.target.value === "folder" ? "Pasta (ex.: D:\\Projetos)" : "Endereço (ex.: meusite.com.br)";
+});
+$("#teachForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = $("#teachName").value.trim();
+  const sc = { ...((state.settings || {}).shortcuts || {}) };
+  sc[name] = { kind: $("#teachKind").value, target: $("#teachTarget").value.trim(), label: name };
+  try {
+    await link.saveSettings({ shortcuts: sc });
+    toast(`Pronto! Diga “abre ${name}”.`, "ok");
+    $("#teachName").value = ""; $("#teachTarget").value = "";
+    if (MODE === "pc") link.refresh().catch(() => {});
+  } catch (err) { toast(err.message, "bad"); }
+});
+$("#snipForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = $("#snipName").value.trim();
+  const sn = { ...((state.settings || {}).snippets || {}) };
+  sn[name] = $("#snipText").value;
+  try {
+    await link.saveSettings({ snippets: sn });
+    toast(`Guardado. Diga “copia meu ${name}”.`, "ok");
+    $("#snipName").value = ""; $("#snipText").value = "";
+    if (MODE === "pc") link.refresh().catch(() => {});
+  } catch (err) { toast(err.message, "bad"); }
+});
+document.addEventListener("click", async (e) => {
+  const a = e.target.closest("[data-del-short]");
+  const b = e.target.closest("[data-del-snip]");
+  if (!a && !b) return;
+  const st = state.settings || {};
+  const change = a ? { shortcuts: { ...(st.shortcuts || {}) } } : { snippets: { ...(st.snippets || {}) } };
+  delete (a ? change.shortcuts : change.snippets)[a ? a.dataset.delShort : b.dataset.delSnip];
+  try { await link.saveSettings(change); if (MODE === "pc") link.refresh().catch(() => {}); } catch (err) { toast(err.message, "bad"); }
+});
+for (const [id, key] of [["#waterEvery", "water_every"], ["#stretchEvery", "stretch_every"]]) {
+  $(id).addEventListener("change", (e) => saveShared({ [key]: Number(e.target.value) }));
+}
+let cityT = 0;
+$("#cityInput").addEventListener("input", (e) => {
+  clearTimeout(cityT);
+  cityT = setTimeout(() => e.target.value.trim() && saveShared({ city: e.target.value.trim() }), 800);
+});
+
+// ---- música
+function renderProviders() {
+  const cur = (state.settings || {}).music_provider || "youtube_music";
+  const html = PROVIDERS.map(([id, title, sub]) => `<button class="prov" data-prov="${id}" aria-pressed="${id === cur}">
+    <b>${esc(title)}</b><small>${esc(sub)}</small></button>`).join("");
+  if ($("#providers").innerHTML !== html) $("#providers").innerHTML = html;
+}
+$("#providers").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-prov]");
+  if (b) saveShared({ music_provider: b.dataset.prov });
+});
+
+// ---- busca (Ctrl K)
+let searchSel = 0;
+function searchRender() {
+  const q = $("#searchInput").value.trim().toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+  const box = $("#searchResults");
+  if (!q) { box.hidden = true; return; }
+  const hits = SEARCH.filter((x) => (x.label + " " + x.hint).toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").includes(q)).slice(0, 8);
+  hits.push({ label: `Pedir: “${$("#searchInput").value.trim()}”`, hint: "Enviar", say: $("#searchInput").value.trim() });
+  searchSel = Math.min(searchSel, hits.length - 1);
+  box.innerHTML = hits.map((h, i) => `<li role="option" data-i="${i}" aria-selected="${i === searchSel}">${esc(h.label)}<small>${esc(h.hint)}</small></li>`).join("");
+  box.hidden = false;
+  box._hits = hits;
+}
+function searchGo(i) {
+  const h = ($("#searchResults")._hits || [])[i];
+  if (!h) return;
+  if (h.say) submit(h.say, "auto"); else show(h.page);
+  $("#searchInput").value = ""; $("#searchResults").hidden = true; $("#searchInput").blur();
+}
+$("#searchInput").addEventListener("input", () => { searchSel = 0; searchRender(); });
+$("#searchInput").addEventListener("keydown", (e) => {
+  const n = ($("#searchResults")._hits || []).length;
+  if (e.key === "ArrowDown") { searchSel = (searchSel + 1) % Math.max(n, 1); searchRender(); e.preventDefault(); }
+  else if (e.key === "ArrowUp") { searchSel = (searchSel - 1 + n) % Math.max(n, 1); searchRender(); e.preventDefault(); }
+  else if (e.key === "Enter") { searchGo(searchSel); e.preventDefault(); }
+  else if (e.key === "Escape") { $("#searchResults").hidden = true; e.target.blur(); }
+});
+$("#searchResults").addEventListener("mousedown", (e) => {
+  const li = e.target.closest("li");
+  if (li) { e.preventDefault(); searchGo(Number(li.dataset.i)); }
+});
+$("#searchInput").addEventListener("blur", () => setTimeout(() => { $("#searchResults").hidden = true; }, 120));
+addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#searchInput").focus(); }
+});

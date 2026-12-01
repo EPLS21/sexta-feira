@@ -100,6 +100,7 @@ def match_installed(name: str, apps: list[tuple[str, str]]) -> tuple[str, str] |
     return best
 
 
+_HTTPS = re.compile(r"^https://[A-Za-z0-9.-]+(?::\d{1,5})?(?:/[^\s\x00-\x1f\"<>`]*)?$")
 SHUTDOWN_DELAY = 60
 
 
@@ -164,7 +165,9 @@ class DeviceAgent:
             "open_file": self._open_file, "window": self._window, "close_window": self._close_window,
             "close_all_windows": self._close_all_windows, "close_app": self._close_app,
             "lock_screen": self._lock_screen, "shutdown_pc": self._shutdown_pc, "notify": self._notify,
-            "speak": self._speak,
+            "speak": self._speak, "volume": self._volume, "media": self._media, "open_url": self._open_url,
+            "open_folder": self._open_folder, "copy_text": self._copy_text, "gen_password": self._gen_password,
+            "pc_status": self._pc_status, "sleep_pc": self._sleep_pc,
         }
         self.capabilities = sorted(a for a in self._handlers if "windows" in CATALOG[a].platforms)
         self._macs: list[str] | None = None
@@ -179,6 +182,14 @@ class DeviceAgent:
         if macs:
             msg["wake_macs"] = macs  # para os celulares conseguirem ligar este PC depois
         return msg
+
+    def heartbeat_extra(self) -> dict:
+        """Uso do PC junto com o batimento (widget "Uso do PC" do painel)."""
+        try:
+            st = self.backend.pc_status()
+        except Exception:  # noqa: BLE001
+            return {}
+        return {"stats": {k: st[k] for k in ("cpu", "mem", "mem_total_gb", "mem_used_gb", "disk", "battery") if k in st}}
 
     def _wake_macs(self) -> list[str]:
         if self._macs is None:
@@ -319,6 +330,71 @@ class DeviceAgent:
         if not closed:
             raise AgentError(f"Nenhuma janela de «{app}» está aberta.")
         return f"Pedido de fechamento enviado a {len(closed)} janela(s) de «{app}»: " + ", ".join(closed[:6]) + "."
+
+    # ---------------------------------------------------------------- funções do dia a dia
+    def _volume(self, op: str, level: str = "") -> str:
+        lvl = None
+        if op == "set":
+            if not level.isdigit():
+                raise AgentError("Diga o volume de 0 a 100.")
+            lvl = int(level)
+        return _cap(self.backend.volume(op, lvl)) + "."
+
+    def _media(self, op: str) -> str:
+        return _cap(self.backend.media(op)) + "."
+
+    def _open_url(self, url: str, title: str = "site") -> str:
+        # só páginas web (https), nunca arquivos, programas ou outros protocolos
+        if not _HTTPS.match(url):
+            raise AgentError("Endereço inválido: só abro sites https.")
+        self.backend.open_url(url)
+        return f"Abrindo {title}."
+
+    def _open_folder(self, path: str, name: str = "pasta") -> str:
+        p = Path(path)
+        if not p.is_absolute() or not p.is_dir():
+            raise AgentError(f"A pasta «{name}» não existe mais neste PC.")
+        self.backend.open_folder(str(p))
+        return f"Pasta «{name}» aberta."
+
+    def _copy_text(self, text: str, name: str = "texto") -> str:
+        self.backend.set_clipboard(text)
+        return f"«{name}» copiado. É só colar (Ctrl+V)."
+
+    def _gen_password(self, length: str = "16") -> str:
+        import secrets
+        import string
+        n = int(length) if length.isdigit() else 16
+        if not 8 <= n <= 64:
+            raise AgentError("A senha pode ter de 8 a 64 caracteres.")
+        alphabet = string.ascii_letters + string.digits + "!@#$%&*-_=+?"
+        while True:
+            pwd = "".join(secrets.choice(alphabet) for _ in range(n))
+            if (any(c.islower() for c in pwd) and any(c.isupper() for c in pwd) and any(c.isdigit() for c in pwd)
+                    and any(not c.isalnum() for c in pwd)):
+                break
+        self.backend.set_clipboard(pwd)
+        return f"Senha forte de {n} caracteres copiada. Não vou falar em voz alta: cole onde precisar."
+
+    def _pc_status(self) -> str:
+        st = self.backend.pc_status()
+        parts = [f"processador em {st['cpu']}%",
+                 f"memória em {st['mem']}% ({st['mem_used_gb']} de {st['mem_total_gb']} GB)",
+                 f"disco {st['disk']}% cheio ({st['disk_free_gb']} GB livres)"]
+        if st.get("battery") is not None:
+            parts.append(f"bateria em {st['battery']}%" + (" carregando" if st.get("charging") else ""))
+        tips = []
+        if st["cpu"] >= 85:
+            tips.append("o processador está bem ocupado; veja no Gerenciador de Tarefas o que está pesando")
+        if st["mem"] >= 85:
+            tips.append("a memória está quase cheia; fechar abas e programas ajuda")
+        if st["disk"] >= 90:
+            tips.append("o disco está quase cheio")
+        msg = "Seu PC: " + ", ".join(parts) + f". Ligado há {st['uptime_h']} h."
+        return msg + (" Dica: " + "; ".join(tips) + "." if tips else " Tudo tranquilo.")
+
+    def _sleep_pc(self) -> str:
+        return _cap(self.backend.sleep_pc()) + ". Para acordar, use “Ligar o PC” no celular."
 
     def _close_all_windows(self) -> str:
         closed = self.backend.close_windows(None)
