@@ -84,7 +84,12 @@ class VoiceBridge:
             if self.listener is not None:
                 return {"listening": True, "message": ""}
             try:
-                self.listener = self.factory(self._event, self.verify)
+                mic = ""
+                try:
+                    mic = str(self.client._call("GET", "/api/settings").get("pc_mic") or "")
+                except ClientError:
+                    pass
+                self.listener = self.factory(self._event, self.verify, mic) if mic else self.factory(self._event, self.verify)
                 self.listener.start()
             except VoiceError as exc:
                 self.listener = None

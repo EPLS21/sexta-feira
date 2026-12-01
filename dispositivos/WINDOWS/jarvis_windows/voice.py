@@ -18,6 +18,7 @@ import shutil
 import sys
 import threading
 import time
+import logging
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from jarvis_protocol import fold  # noqa: E402
 MODEL_NAME = "vosk-model-small-pt-0.3"
 MODEL_URLS = (f"https://alphacephei.com/vosk/models/{MODEL_NAME}.zip",
               f"https://huggingface.co/rhasspy/vosk-models/resolve/main/pt/{MODEL_NAME}.zip")
+log = logging.getLogger("jarvis.voice")
 SPK_NAME = "vosk-model-spk-0.4"
 SPK_URLS = (f"https://alphacephei.com/vosk/models/{SPK_NAME}.zip",)
 SAMPLE_RATE = 16000
@@ -226,8 +228,25 @@ class VoiceListener:
     def _run(self) -> None:
         try:
             with self.source_factory() as source:
+                log.info("Microfone aberto (%s).", type(source).__name__)
+                diag_until, diag_at, blocks, empty, peak = time.monotonic() + 30, time.monotonic(), 0, 0, 0.0
                 while not self._stop.is_set():
                     data = source.read()
+                    # diagnóstico nos primeiros 30 s: o microfone entrega som? (vai para LOGS/desktop.log)
+                    if time.monotonic() < diag_until:
+                        if not data:
+                            empty += 1
+                        else:
+                            blocks += 1
+                            samples = array.array("h")
+                            samples.frombytes(data[: len(data) - len(data) % 2])
+                            peak = max(peak, max((abs(x) for x in samples), default=0))
+                        if time.monotonic() - diag_at >= 5:
+                            log.info("Microfone: %d blocos com som, %d vazios, pico %d (de 32767).", blocks, empty, peak)
+                            if blocks and peak < 50:
+                                self.on_event("warn", "O microfone está mudo (só silêncio). Confira no Windows: Configurações → "
+                                              "Privacidade → Microfone → permitir apps da área de trabalho, e o microfone padrão.")
+                            diag_at, blocks, empty, peak = time.monotonic(), 0, 0, 0.0
                     if not data:
                         continue
                     if self.clock() < self.muted_until:
@@ -240,6 +259,7 @@ class VoiceListener:
                         result = json.loads(self.recognizer.Result())
                         text = (result.get("text") or "").strip()
                         if text:
+                            log.info("Ouvi: %r (voz %s)", text, "reconhecida" if result.get("spk") else "sem vetor")
                             self.on_event("heard", text)
                             self._handle(text, result.get("spk"))
                     else:
@@ -261,11 +281,17 @@ class VoiceListener:
     def _handle(self, text: str, spk) -> None:
         enr = self.enrollment
         if enr is not None:
+            before = len(enr.vectors)
             if enr.offer(text, spk):
                 self.enrollment = None
                 self.on_event("enroll", "done")
-            else:
+            elif not spk:
+                self.on_event("enroll", f"{before}/{enr.total}|{enr.prompt}|Ouvi «{text}», mas o reconhecimento da voz "
+                                        "(modelo de locutor) não está ativo.")
+            elif len(enr.vectors) > before:
                 self.on_event("enroll", f"{len(enr.vectors)}/{enr.total}|{enr.prompt}")
+            else:
+                self.on_event("enroll", f"{before}/{enr.total}|{enr.prompt}|Ouvi «{text}». Comece a frase com “Sexta-Feira”.")
             return
         res = self.gate.feed(text, self.clock())
         if not res:
@@ -330,12 +356,18 @@ class WinMMSource:
         self.fmt = WAVEFORMATEX(1, 1, SAMPLE_RATE, SAMPLE_RATE * 2, 2, 16, 0)
         self.winmm = ctypes.windll.winmm
         self.handle = ctypes.c_void_p()
+        self.device_id = 0xFFFFFFFF                     # WAVE_MAPPER = microfone padrão do Windows
+        if device:
+            mics = list_mics()
+            if device in mics:
+                self.device_id = mics.index(device)
         self.headers, self.buffers, self.next = [], [], 0
 
     def __enter__(self):
         ct, w = self.ct, self.winmm
-        WAVE_MAPPER = 0xFFFFFFFF
-        r = w.waveInOpen(ct.byref(self.handle), WAVE_MAPPER, ct.byref(self.fmt), 0, 0, 0)
+        dev = self.device_id
+        w.waveInOpen.argtypes = [ct.c_void_p, ct.c_uint, ct.c_void_p, ct.c_size_t, ct.c_size_t, ct.c_uint32]
+        r = w.waveInOpen(ct.byref(self.handle), dev, ct.byref(self.fmt), 0, 0, 0)
         if r != 0:
             raise VoiceError(f"O Windows não liberou o microfone (código {r}). Confira se há microfone e permissão.")
         size = ct.sizeof(self.WAVEHDR)
@@ -372,6 +404,26 @@ class WinMMSource:
         return data
 
 
+def list_mics() -> list[str]:
+    """Nomes dos microfones do Windows (na ordem dos índices do waveIn)."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    class CAPS(ctypes.Structure):
+        _fields_ = [("wMid", wintypes.WORD), ("wPid", wintypes.WORD), ("vDriverVersion", wintypes.UINT),
+                    ("szPname", wintypes.WCHAR * 32), ("dwFormats", wintypes.DWORD), ("wChannels", wintypes.WORD),
+                    ("wReserved1", wintypes.WORD)]
+    w = ctypes.windll.winmm
+    out = []
+    for i in range(w.waveInGetNumDevs()):
+        c = CAPS()
+        if w.waveInGetDevCapsW(i, ctypes.byref(c), ctypes.sizeof(c)) == 0:
+            out.append(c.szPname)
+    return out
+
+
 def _vosk():
     """O pacote oficial (com cffi) ou, se o cffi não existir para este Python, a ligação direta por ctypes."""
     try:
@@ -387,10 +439,12 @@ def _vosk():
 
 
 def _mic_source(device=None):
-    try:
-        return SoundDeviceSource(device)
-    except VoiceError:
+    if device:   # microfone escolhido nos Ajustes: o waveIn acha pelo nome
         return WinMMSource(device)
+    try:
+        return SoundDeviceSource(None)
+    except VoiceError:
+        return WinMMSource(None)
 
 
 def _is_model(d: Path) -> bool:

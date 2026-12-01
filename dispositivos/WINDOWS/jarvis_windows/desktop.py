@@ -155,7 +155,7 @@ def main() -> int:
     settings = Settings.load(ROOT)
     base = f"http://{settings.host}:{settings.port}"
     bridge = VoiceBridge(gui.CoreClient(base, settings.admin_token),
-                         lambda on_event, verifier=None: voice.build_listener(ROOT / "VOICE" / "model", on_event, verifier=verifier))
+                         lambda on_event, verifier=None, mic=None: voice.build_listener(ROOT / "VOICE" / "model", on_event, device=mic or None, verifier=verifier))
     core = None
     if core_is_up(base):
         log.info("Núcleo já estava rodando em %s; reaproveitado.", base)
@@ -171,7 +171,7 @@ def main() -> int:
             settings.port = port
             base = f"http://{settings.host}:{port}"
             bridge.client = gui.CoreClient(base, settings.admin_token)
-        core = CoreThread(create_app(settings, voice_control=bridge.set, voice_enroll=bridge.enroll), settings.host, settings.port)
+        core = CoreThread(create_app(settings, voice_control=bridge.set, voice_enroll=bridge.enroll, voice_mics=voice.list_mics), settings.host, settings.port)
         core.start()
         if not wait_for_core(base, 25):
             why = core.error or "o núcleo não respondeu a tempo"
@@ -194,7 +194,7 @@ def main() -> int:
             log.warning("Interface nova indisponível (%s); usando a janela simples.", why)
             gui.run_window(base, settings.admin_token,
                            pair_this_pc=lambda code: pair_this_pc(base, settings.admin_token, code),
-                           voice_factory=lambda on_event, verifier=None: voice.build_listener(ROOT / "VOICE" / "model", on_event, verifier=verifier))
+                           voice_factory=lambda on_event, verifier=None, mic=None: voice.build_listener(ROOT / "VOICE" / "model", on_event, device=mic or None, verifier=verifier))
         else:
             show_message("Sexta-Feira", "Faltam os componentes da janela. Rode install.bat de novo.")
             return 1
